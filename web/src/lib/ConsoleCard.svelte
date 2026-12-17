@@ -72,7 +72,7 @@
   {#if rel}
     {#if rel.update_available && rel.latest}
       <p class="ui-note ui-warn">
-        Commons Node View {rel.latest} is available (running {rel.current}).
+        Commons Node {rel.latest} is available (running {rel.current}).
         {#if rel.notes_url}
           <a class="underline" href={rel.notes_url} target="_blank" rel="noreferrer">Release notes</a>
         {/if}
@@ -80,7 +80,7 @@
     {:else if rel.offline}
       <p class="ui-note">Could not reach GitHub right now ({rel.error || "offline"}).</p>
     {:else}
-      <p class="ui-note">Commons Node View {rel.current} is up to date.</p>
+      <p class="ui-note">Commons Node {rel.current} is up to date.</p>
     {/if}
   {/if}
   {#if relErr}<p class="ui-note ui-bad">{relErr}</p>{/if}

@@ -323,6 +323,7 @@ pub fn detect_bundle(exe_dir: &Path) -> Option<Bundle> {
 /// Where the data root goes when nothing else says: `~/Library/Application Support/blvm` (macOS),
 /// `$XDG_DATA_HOME/blvm` or `~/.local/share/blvm` (Linux), `%APPDATA%\blvm` (Windows).
 pub fn default_data_root() -> PathBuf {
+    #[cfg(not(windows))]
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     #[cfg(target_os = "macos")]
     let dir = home().map(|h| h.join("Library/Application Support/blvm"));

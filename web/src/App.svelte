@@ -120,7 +120,7 @@
     <div class="flex items-center gap-3">
       <img src="/logo.png" alt="Commons" class="h-7 w-auto" />
       <span class="text-faint">/</span>
-      <span class="text-sm text-muted">Node View</span>
+      <span class="text-sm text-muted">Node</span>
     </div>
     <div></div>
     <div class="flex items-center justify-end gap-2 text-sm text-muted">

@@ -1,6 +1,8 @@
 name: Tests
 
-# Runs the Rust suite, Svelte typecheck/build, and real-host E2E smoke tests.
+# Runs the Rust suite, Svelte typecheck/build, real-host E2E smoke tests,
+# Linux aarch64 cross-check, and native Windows test/build check.
+# macOS runners are intentionally omitted for now.
 on:
   push:
     branches: [main]
@@ -11,11 +13,14 @@ permissions:
 
 jobs:
   test:
+    name: Linux (x86_64 + aarch64 check)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
 
       - uses: actions/setup-node@v4
         with:
@@ -24,7 +29,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: cargo test
-        run: cargo test
+        run: cargo test --locked
 
       - name: web check and build
         working-directory: web
@@ -35,5 +40,29 @@ jobs:
 
       - name: real-host E2E smoke test
         run: |
-          cargo build --bin blvm-ui-next
+          cargo build --locked --bin blvm-ui-next
           npm --prefix web test
+
+      - name: aarch64 cross-compile check
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          cargo check --locked --target aarch64-unknown-linux-gnu --bins
+
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo test and build
+        shell: pwsh
+        run: |
+          cargo test --locked --lib
+          cargo build --locked --bin blvm-ui-next
+          .\target\debug\blvm-ui-next.exe --version

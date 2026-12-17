@@ -59,7 +59,7 @@
           <dd>{s.uptime}</dd>
         </div>
         <div>
-          <dt>BLVM</dt>
+          <dt>Node Version</dt>
           <dd>
             {ver.text}
             {#if ver.seen}<span class="ui-seen ml-2">{ver.seen}</span>{/if}

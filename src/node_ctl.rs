@@ -76,7 +76,7 @@ pub async fn stop(rpc_addr: &str) -> PowerResult {
     // a new TCP socket; the console poll already sits on the 10/60s cap, so that
     // call gets RST (`Connection rate limit exceeded`) and is not a shutdown.
     tracing::info!(pid, rpc_addr, "node power: SIGTERM (graceful)");
-    send_signal(pid, libc::SIGTERM);
+    send_signal(pid, SIGTERM);
     if wait_until_down(rpc_addr, TERM_WAIT).await {
         return PowerResult {
             ok: true,
@@ -86,7 +86,7 @@ pub async fn stop(rpc_addr: &str) -> PowerResult {
     }
 
     tracing::warn!(pid, "node power: SIGKILL after SIGTERM did not finish");
-    send_signal(pid, libc::SIGKILL);
+    send_signal(pid, SIGKILL);
     if wait_until_down(rpc_addr, KILL_WAIT).await {
         return PowerResult {
             ok: true,
@@ -443,6 +443,16 @@ async fn wait_until_down(rpc_addr: &str, budget: Duration) -> bool {
     }
     !node_is_up(rpc_addr).await
 }
+
+#[cfg(unix)]
+const SIGTERM: i32 = libc::SIGTERM;
+#[cfg(not(unix))]
+const SIGTERM: i32 = 15;
+
+#[cfg(unix)]
+const SIGKILL: i32 = libc::SIGKILL;
+#[cfg(not(unix))]
+const SIGKILL: i32 = 9;
 
 #[cfg(unix)]
 fn send_signal(pid: u32, sig: i32) {

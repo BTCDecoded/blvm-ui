@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# Commons Node View: one multi-arch image (linux/amd64 + linux/arm64) used for BOTH containers of the Umbrel app.
+# Commons Node: one multi-arch image (linux/amd64 + linux/arm64) used for BOTH containers of the Umbrel app.
 #
 #   web container    `blvm-ui-next`                          (default command: the console)
 #   agent container  `blvm-ui-next agent --root /data`      (runs the node; overrides the command)

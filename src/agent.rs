@@ -204,7 +204,7 @@ pub fn node_config_toml_with_extras(
     extras: &NodeConfigExtras,
 ) -> String {
     let mut out = String::from(
-        "# Written by Commons Node View before every start of the node. Changes here are overwritten.\n\
+        "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
          transport_preference = \"tcponly\"\n",
     );
     if let Some(listen) = extras.p2p_listen {
@@ -3015,7 +3015,7 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
 
     #[test]
     fn the_node_config_has_pruning_only_when_asked_and_a_login_only_when_there_is_one() {
-        let header = "# Written by Commons Node View before every start of the node. Changes here are overwritten.\n\
+        let header = "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
                       transport_preference = \"tcponly\"\n";
         let rpc = "\n[rpc_auth]\nrequired = true\nusername = \"commons\"\npassword = \"p4ss\\\"w\\\\rd\"\n";
 

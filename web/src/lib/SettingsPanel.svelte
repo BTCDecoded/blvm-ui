@@ -190,7 +190,7 @@
             {#if managed}
               This console talks to the node it runs over stock JSON-RPC. The address follows the network you pick.
             {:else}
-              This console talks to a local BLVM node over stock JSON-RPC. It auto-connects. Point it at another
+              This console talks to a local Bitcoin node over stock JSON-RPC. It auto-connects. Point it at another
               address if your node runs on a different port.
             {/if}
           </p>
@@ -279,7 +279,7 @@
             <div><dt>Chain</dt><dd>{chainLabel(s.network) || "—"}</dd></div>
             <div><dt>Node RPC</dt><dd class="font-mono text-[0.9rem]">{s.rpc_addr}</dd></div>
             <div>
-              <dt>BLVM Version</dt>
+              <dt>Node Version</dt>
               <dd>
                 {#if managed && s.managed}
                   {installed.text}
@@ -292,7 +292,7 @@
                 {/if}
               </dd>
             </div>
-            <div><dt>Console</dt><dd>Commons Node View {s.ui_version}</dd></div>
+            <div><dt>Console</dt><dd>Commons Node {s.ui_version}</dd></div>
             <div><dt>Console Uptime</dt><dd>{s.ui_uptime}</dd></div>
             <div><dt>Last Check</dt><dd>{s.last_check}</dd></div>
             <div>

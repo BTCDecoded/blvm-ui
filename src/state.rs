@@ -2756,6 +2756,7 @@ mod tests {
         if let Some(k) = keep {
             console.settings.prune_by_network.insert("regtest".into(), k);
         }
+        #[cfg(unix)]
         crate::agent::testkit::isolate(&mut console);
         let mut live = LiveState::new(addr.to_string());
         live.console = console;

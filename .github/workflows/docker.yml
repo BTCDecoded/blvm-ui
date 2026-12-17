@@ -41,8 +41,8 @@ jobs:
             type=ref,event=branch
             type=sha
           labels: |
-            org.opencontainers.image.title=Commons UI
-            org.opencontainers.image.description=Local operator console for a Bitcoin node
+            org.opencontainers.image.title=Commons Node
+            org.opencontainers.image.description=Local operator console for Bitcoin Commons nodes (BLVM, forks, and compatible nodes)
 
       - id: build
         uses: docker/build-push-action@v6

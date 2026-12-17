@@ -597,11 +597,23 @@ fn dist_dir() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for cand in [dir.join("web"), dir.join("dist"), dir.join("web/dist")] {
+            for cand in [
+                dir.join("web"),
+                dir.join("dist"),
+                dir.join("web/dist"),
+                dir.join("../share/blvm-ui/web"),
+            ] {
                 if cand.join("index.html").is_file() {
                     return cand;
                 }
             }
+        }
+    }
+    #[cfg(unix)]
+    {
+        let sys = PathBuf::from("/usr/share/blvm-ui/web");
+        if sys.join("index.html").is_file() {
+            return sys;
         }
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web/dist")

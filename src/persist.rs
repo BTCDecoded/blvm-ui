@@ -141,6 +141,7 @@ pub fn pick_managed_state_dir(root: &std::path::Path, legacy: Option<PathBuf>) -
 }
 
 fn default_state_dir() -> Option<PathBuf> {
+    #[cfg(not(windows))]
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     #[cfg(target_os = "macos")]
     let dir = home().map(|h| h.join("Library/Application Support/blvm-ui-next"));

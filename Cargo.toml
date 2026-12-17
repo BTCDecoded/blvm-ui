@@ -3,7 +3,7 @@ name = "blvm-ui-next"
 version = "0.2.4"
 edition = "2021"
 authors = ["Bitcoin Commons Contributors"]
-description = "Next localhost UI for a vanilla blvm-node (JSON-RPC console)"
+description = "Commons Node: operator console for BLVM, its forks, and Bitcoin Commons nodes"
 license = "MIT"
 publish = false
 

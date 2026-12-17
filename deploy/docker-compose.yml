@@ -1,4 +1,4 @@
-# Self-hosted two-container Commons Node View deployment.
+# Self-hosted two-container Commons Node deployment.
 #
 #   BLVM_UI_PASSWORD="change-me" \
 #   BLVM_UI_ALLOWED_HOSTS="node.local,192.168.1.50" \
