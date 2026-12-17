@@ -1,6 +1,6 @@
 id: blvm-ui
 title: Commons Node
-version: 0.2.4
+version: 0.2.5
 release-notes: >-
   Renamed to Commons Node; release bundles and Linux packages with checksums;
   optional console authentication, live modules & mining views, mempool and fee
