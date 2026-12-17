@@ -171,7 +171,13 @@ pub fn write_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()>
 }
 
 pub fn write_desired(root: &Path, d: &Desired) -> std::io::Result<()> {
-    write_atomic(&dir(root).join(DESIRED_FILE), d)
+    let path = dir(root).join(DESIRED_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::to_vec_pretty(d).map_err(std::io::Error::other)?;
+    // The file names the program and the environment. Same user in both containers (0600).
+    crate::fsutil::write_atomic_bytes(&path, &body, Some(0o600))
 }
 
 pub fn write_state(root: &Path, s: &StateFile) -> std::io::Result<()> {

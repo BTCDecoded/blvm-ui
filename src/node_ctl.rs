@@ -134,6 +134,22 @@ pub async fn start(rpc_addr: &str, launch: &mut Option<LaunchSpec>) -> PowerResu
         "node power: starting"
     );
 
+    let rpc_bind = spec
+        .args
+        .windows(2)
+        .find(|w| w[0] == "--rpc-addr")
+        .map(|w| w[1].as_str())
+        .unwrap_or(rpc_addr);
+    if crate::agent::rpc_exposed(rpc_bind) {
+        return PowerResult {
+            ok: false,
+            message: String::new(),
+            error: Some(
+                "Refusing to start a node whose RPC listens beyond this machine. Point the console at 127.0.0.1, or use managed mode, which requires a login.".into(),
+            ),
+        };
+    }
+
     if let Err(e) = spawn_detached(&spec) {
         return PowerResult {
             ok: false,

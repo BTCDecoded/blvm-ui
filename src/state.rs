@@ -926,7 +926,7 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
     if let Some(k) = probe_keep.filter(|_| full && blocks > 0 && node_pruned != Some(false)) {
         if probe_due(probe.as_ref(), k, blocks) {
             // The same chain height the dashboard shows, so the estimate and the probe look at the same range.
-            let tip = chain_tip(headers, blocks, peer_tip, hashed_tip, next_lo.max(hashed_tip));
+            let tip = chain_tip(headers, blocks, peer_tip, hashed_tip, next_lo.max(hashed_tip), rpc_ibd);
             let lo = (tip.max(blocks) + 1).saturating_sub(k);
             let found = probe_stored_range(rpc_addr, lo).await;
             probe = Some(PruneProbe { keep: k, at_local: blocks, at: Instant::now(), found });
@@ -1043,7 +1043,7 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
         // Stock RPC `headers` often tracks the body cursor after header IBD, so
         // a poll with no getblockhash hit would collapse network height to
         // local+prefetch (~99%). Keep the best header tip already seen.
-        let network_height = chain_tip(headers, blocks, peer_tip, hashed_tip, c.hashed_lo);
+        let network_height = chain_tip(headers, blocks, peer_tip, hashed_tip, c.hashed_lo, rpc_ibd);
         let behind = network_height.saturating_sub(blocks);
         let (pct, sync_pct, sync_pct_num) = format_sync_pct(blocks, network_height, behind);
         if behind == 0 && network_height > 0 {
@@ -1451,10 +1451,9 @@ pub fn parse_blvm_version(sub: &str) -> String {
 
 /// First download vs catch-up after a completed sync.
 ///
-/// Node RPC only sets `initialblockdownload` at height 0. Any lag before this
-/// console has seen network tip is IBD (Syncing). After tip, lag is Healing.
-/// If the console restarts against an almost-synced node, a ≥99.9% chain with
-/// at most ~1 day of headers remaining is Healing, not a new IBD.
+/// `initialblockdownload` is the node's flag: true while the validated tip is below the stored
+/// header height, or when that index has no row. After this console has seen the tip, a small lag
+/// is Healing.
 fn is_ibd(rpc_ibd: bool, blocks: u64, network_height: u64, behind: u64, ever_synced: bool) -> bool {
     if rpc_ibd {
         return true;
@@ -1511,11 +1510,10 @@ fn json_bool(obj: &serde_json::Value, key: &str) -> Option<bool> {
     obj.get(key).and_then(|v| v.as_bool())
 }
 
-/// Core `headers` is the header tip. Stock BLVM often reports a body/prefetch
-/// cursor there after header IBD (`headers ≈ blocks`). Only treat it as chain
-/// tip when it is clearly ahead of the validated tip, or we have no bodies yet.
-fn rpc_header_tip(headers: u64, blocks: u64) -> u64 {
-    if blocks == 0 {
+/// `headers` is the header tip. A short lead is the body cursor on older nodes, so it is ignored
+/// unless the node says it is still in initial block download, or the lead is more than 10,000 blocks.
+fn rpc_header_tip(headers: u64, blocks: u64, trust_short_lead: bool) -> u64 {
+    if blocks == 0 || trust_short_lead {
         return headers;
     }
     if headers > blocks.saturating_add(10_000) {
@@ -1545,8 +1543,8 @@ fn settle_peer_tip(peer_tip: u64, headers: u64, blocks: u64) -> u64 {
 /// Best known chain height. `remembered` is the last `getblockhash` header hit
 /// so a later poll that only sees the body cursor cannot reset network height.
 /// `peer_tip` is the peers' agreed figure ([`peer_best_height`]).
-fn chain_tip(headers: u64, blocks: u64, peer_tip: u64, hashed_tip: u64, remembered: u64) -> u64 {
-    rpc_header_tip(headers, blocks)
+fn chain_tip(headers: u64, blocks: u64, peer_tip: u64, hashed_tip: u64, remembered: u64, trust_short_lead: bool) -> u64 {
+    rpc_header_tip(headers, blocks, trust_short_lead)
         .max(blocks)
         .max(settle_peer_tip(peer_tip, headers, blocks))
         .max(hashed_tip)
@@ -1599,8 +1597,8 @@ fn chain_bytes_on_disk(
 /// The fewest peers whose claims are trusted for the chain tip.
 const PEER_TIP_MIN_PEERS: usize = 3;
 
-/// The chain height the peers agree on. Each peer claims a height (`startingheight` and friends: stock BLVM
-/// currently hardcodes `startingheight = 0` / `synced_headers = -1`, so non-positive values are ignored). One
+/// The chain height the peers agree on. `startingheight` is the height from the peer's version message.
+/// Non-positive values are ignored. One
 /// peer's claim must not move the figure: a lone peer once claimed 6,000 blocks too many and the page showed
 /// that as the network height. So the figure needs at least [`PEER_TIP_MIN_PEERS`] claims (`0` below that) and is
 /// the median of them (the lower one when even): with three or more claims a lone liar, high or low, is never the
@@ -1931,7 +1929,7 @@ mod tests {
         let remembered = 5_150_270;
         let blocks = 29_000;
         let headers = 29_170;
-        let network_height = chain_tip(headers, blocks, 0, 0, remembered);
+        let network_height = chain_tip(headers, blocks, 0, 0, remembered, false);
         assert_eq!(network_height, remembered);
         let behind = network_height.saturating_sub(blocks);
         let (_pct, label, num) = format_sync_pct(blocks, network_height, behind);
@@ -2988,9 +2986,9 @@ mod tests {
         let tip = peer_best_height(&peers_claiming(&claims));
         assert!((971_328..=971_333).contains(&tip), "the liar was ignored: {tip}");
         // A node at the tip reads "caught up", whatever the peers' figures within a few blocks.
-        assert_eq!(chain_tip(971_333, 971_333, tip, 0, 0), 971_333);
+        assert_eq!(chain_tip(971_333, 971_333, tip, 0, 0, false), 971_333);
         // A node far behind (headers track the body cursor) takes the peers' agreed figure, not the liar's.
-        assert_eq!(chain_tip(400_100, 400_000, tip, 0, 0), tip);
+        assert_eq!(chain_tip(400_100, 400_000, tip, 0, 0, false), tip);
         // Liars at both ends, honest in the middle.
         let tip = peer_best_height(&peers_claiming(&[1_000, 971_330, 971_331, 971_332, 977_333]));
         assert_eq!(tip, 971_331);
@@ -3007,10 +3005,13 @@ mod tests {
         assert_eq!(peer_best_height(&peers_claiming(&[971_333, 977_333])), 0);
         // A claim of 0 is no claim: two real ones are still two.
         assert_eq!(peer_best_height(&peers_claiming(&[971_333, 977_333, 0])), 0);
-        assert_eq!(chain_tip(971_333, 971_333, 0, 0, 0), 971_333);
+        assert_eq!(chain_tip(971_333, 971_333, 0, 0, 0, false), 971_333);
         // Peers' figures within a few blocks of the node's own are replaced by the node's.
-        assert_eq!(chain_tip(0, 971_333, 971_338, 0, 0), 971_333);
-        assert_eq!(chain_tip(0, 971_333, 971_400, 0, 0), 971_400, "but a clearly higher agreed figure stands");
+        assert_eq!(chain_tip(0, 971_333, 971_338, 0, 0, false), 971_333);
+        assert_eq!(chain_tip(0, 971_333, 971_400, 0, 0, false), 971_400, "but a clearly higher agreed figure stands");
+        // A real header lead under 10,000 counts while the node says it is still downloading.
+        assert_eq!(chain_tip(405_000, 400_000, 0, 0, 0, true), 405_000);
+        assert_eq!(chain_tip(405_000, 400_000, 0, 0, 0, false), 400_000);
     }
 
     #[test]

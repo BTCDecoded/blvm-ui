@@ -765,7 +765,7 @@ export function createManaged(chain) {
       free_bytes: mg.freeBytes,
       estimate_bytes: NETS[to].estimate,
       blocked: !!from && !swActive() && to !== from && mg.freeBytes < 5e9,
-      warnings: to === "testnet4" ? ["Testnet4 checks every block in full (assume-valid is off), so it syncs more slowly."] : [],
+      warnings: to === "testnet4" ? ["Testnet4 starts with --noassumevalid."] : [],
       allowed: reason === null,
       reason,
     };

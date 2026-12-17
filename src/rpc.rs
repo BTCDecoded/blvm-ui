@@ -204,8 +204,9 @@ fn auth_header() -> Option<String> {
     Some(basic_auth(cookie.trim()))
 }
 
-/// One-off connectivity check for the setup wizard: a fresh connection (not the shared one), its own
-/// login if given (else the console's), `getblockchaininfo` + `getnetworkinfo` in one batch.
+/// One-off connectivity check for the setup wizard: a fresh connection (not the shared one) and only
+/// the login in `creds`. No login is sent when `creds` is `None`. The console's stored password is
+/// never attached here.
 pub async fn probe_once(rpc_addr: &str, creds: Option<(&str, &str)>) -> Result<Vec<Option<Value>>> {
     let calls = [RpcCall::method("getblockchaininfo"), RpcCall::method("getnetworkinfo")];
     let payload = Value::Array(
@@ -216,7 +217,7 @@ pub async fn probe_once(rpc_addr: &str, creds: Option<(&str, &str)>) -> Result<V
             .collect(),
     );
     let mut stream = connect(rpc_addr).await?;
-    let auth = creds.map(|(u, p)| basic_auth(&format!("{u}:{p}"))).or_else(auth_header);
+    let auth = creds.map(|(u, p)| basic_auth(&format!("{u}:{p}")));
     let v = tokio::time::timeout(
         Duration::from_secs(4),
         rpc_exchange_with(&mut stream, rpc_addr, &payload, auth),
@@ -331,24 +332,44 @@ async fn read_http_json(stream: &mut TcpStream, rpc_addr: &str) -> Result<Value>
     }
     let leftover = buf[header_end + 4..].to_vec();
     let mut body = leftover;
+    const MAX_RPC_BODY: usize = 4 * 1024 * 1024;
+    if body.len() > MAX_RPC_BODY {
+        return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
+    }
     if let Some(len) = header_content_length(headers) {
+        if len > MAX_RPC_BODY {
+            return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
+        }
         while body.len() < len {
             let mut tmp = [0u8; 8192];
             let n = stream.read(&mut tmp).await?;
             if n == 0 {
                 break;
             }
-            body.extend_from_slice(&tmp[..n]);
+            let room = MAX_RPC_BODY - body.len();
+            let take = n.min(room);
+            body.extend_from_slice(&tmp[..take]);
+            if take < n {
+                return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
+            }
         }
         body.truncate(len);
     } else {
         loop {
+            if body.len() >= MAX_RPC_BODY {
+                return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
+            }
             let mut tmp = [0u8; 8192];
             let n = stream.read(&mut tmp).await?;
             if n == 0 {
                 break;
             }
-            body.extend_from_slice(&tmp[..n]);
+            let room = MAX_RPC_BODY - body.len();
+            let take = n.min(room);
+            body.extend_from_slice(&tmp[..take]);
+            if take < n {
+                return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
+            }
         }
     }
     serde_json::from_slice(&body).context("RPC JSON")

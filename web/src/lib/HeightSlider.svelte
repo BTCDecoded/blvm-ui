@@ -17,7 +17,7 @@
     step = STEP,
     limit = MAX_HEIGHT,
     tipText = "Known tip",
-    overText = "Above the known tip for this network: every block would be assumed valid until the chain passes it. Only use a height you trust.",
+    overText = "Above the known tip for this network. The height is recorded. Script checks still run.",
     noun = "blocks",
   }: {
     value?: number | null;

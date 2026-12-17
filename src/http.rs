@@ -33,8 +33,8 @@ pub const UI_HEADER_ALIAS: &str = "x-commons-ui";
 
 /// One-line switch: require the custom header on the routes that existed before the managed work
 /// (`/api/node`, `/api/connect`, `/api/rpc`) too. Content-Type, Host and Origin are always checked on
-/// them. Flip to `true` once the page that sends the header (web `POST_HEADERS`) is what is served.
-pub const REQUIRE_UI_HEADER_ON_LEGACY_ROUTES: bool = false;
+/// them. The page sends the header (`POST_HEADERS`), so this stays on.
+pub const REQUIRE_UI_HEADER_ON_LEGACY_ROUTES: bool = true;
 
 const LEGACY_MUTATING: [&str; 3] = ["/api/node", "/api/connect", "/api/rpc"];
 const MAX_BODY: usize = 64 * 1024;
@@ -73,16 +73,10 @@ fn host_allowed(host: &str, extra: &[String]) -> bool {
     if host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
         return true;
     }
-    // Behind a gateway (Umbrel) the console sees the Host the browser typed: a name, the LAN address, or a
-    // Tor name. Once the operator has opted in by listing hosts, any IP address and any `.onion` name is
-    // fine too, and `*` allows every Host. Without the variable only loopback is accepted.
-    if !extra.is_empty() {
-        if host.parse::<std::net::IpAddr>().is_ok() || host.ends_with(".onion") {
-            return true;
-        }
-        if extra.iter().any(|h| h == "*") {
-            return true;
-        }
+    // A listed name allows that name. An IP address or a `.onion` name is allowed only when it is
+    // listed itself. `*` allows every Host. Loopback above does not depend on the list.
+    if extra.iter().any(|h| h == "*") {
+        return true;
     }
     extra.iter().any(|h| h == host)
 }
@@ -164,6 +158,14 @@ fn guard(req: &Request<Incoming>, path: &str) -> Result<(), Response<Full<Bytes>
         Ok(())
     };
     r.map_err(|(code, msg)| error_json(code, msg))
+}
+
+fn stamp_frame(headers: &mut HeaderMap) {
+    headers.insert("x-frame-options", hyper::header::HeaderValue::from_static("DENY"));
+    headers.insert(
+        "content-security-policy",
+        hyper::header::HeaderValue::from_static("frame-ancestors 'none'"),
+    );
 }
 
 fn error_json(code: StatusCode, msg: &str) -> Response<Full<Bytes>> {
@@ -375,6 +377,7 @@ async fn handle(
         (Method::GET, _) => serve_web(dist, &path),
         _ => {
             let mut r = Response::new(Full::new(Bytes::from("not found")));
+            stamp_frame(r.headers_mut());
             *r.status_mut() = StatusCode::NOT_FOUND;
             r
         }
@@ -516,6 +519,7 @@ fn serve_web(dist: &Path, url_path: &str) -> Response<Full<Bytes>> {
     }
     let mut r = Response::new(Full::new(Bytes::from("not found")));
     *r.status_mut() = StatusCode::NOT_FOUND;
+    stamp_frame(r.headers_mut());
     r
 }
 
@@ -532,6 +536,7 @@ fn file_response(dist: &Path, rel: &str) -> Option<Response<Full<Bytes>>> {
         .essence_str()
         .to_string();
     let mut r = Response::new(Full::new(Bytes::from(bytes)));
+    stamp_frame(r.headers_mut());
     if let Ok(v) = hyper::header::HeaderValue::from_str(&mime) {
         r.headers_mut().insert(hyper::header::CONTENT_TYPE, v);
     }
@@ -546,6 +551,7 @@ fn file_response(dist: &Path, rel: &str) -> Option<Response<Full<Bytes>>> {
 
 fn typed(s: &'static str, ct: &'static str) -> Response<Full<Bytes>> {
     let mut r = Response::new(Full::new(Bytes::from_static(s.as_bytes())));
+    stamp_frame(r.headers_mut());
     r.headers_mut().insert(
         hyper::header::CONTENT_TYPE,
         hyper::header::HeaderValue::from_static(ct),
@@ -560,6 +566,7 @@ fn typed(s: &'static str, ct: &'static str) -> Response<Full<Bytes>> {
 fn json_ok<T: serde::Serialize>(v: &T) -> Response<Full<Bytes>> {
     let body = serde_json::to_vec(v).unwrap_or_else(|_| b"{}".to_vec());
     let mut r = Response::new(Full::new(Bytes::from(body)));
+    stamp_frame(r.headers_mut());
     r.headers_mut().insert(
         hyper::header::CONTENT_TYPE,
         hyper::header::HeaderValue::from_static("application/json"),
@@ -603,26 +610,28 @@ mod tests {
     }
 
     #[test]
-    fn behind_a_gateway_any_ip_and_onion_host_is_fine_once_hosts_are_configured() {
+    fn listed_hosts_are_exact_and_star_allows_every_host() {
         let some = ["umbrel.local".to_string()];
-        for h in ["192.168.1.5", "10.0.0.2", "::1", "fe80::1", "abcdefghij234567.onion", "sub.abcdefghij234567.onion"] {
-            assert!(host_allowed(h, &some), "{h}");
+        assert!(host_allowed("umbrel.local", &some));
+        assert!(host_allowed("::1", &some), "loopback stays allowed");
+        for h in ["192.168.1.5", "10.0.0.2", "fe80::1", "abcdefghij234567.onion", "sub.abcdefghij234567.onion", "evil.example"] {
+            assert!(!host_allowed(h, &some), "{h} is not listed");
         }
-        assert!(host_allowed(&host_of("192.168.1.5:3849"), &some));
-        assert!(host_allowed(&host_of("[2001:db8::1]:3849"), &some));
-        // Names still need to be listed, and nothing opens up without the variable.
-        assert!(!host_allowed("evil.example", &some));
-        assert!(!host_allowed("onion.evil.example", &some));
+        let listed = ["umbrel.local".to_string(), "192.168.1.5".to_string(), "abcdefghij234567.onion".to_string()];
+        assert!(host_allowed("192.168.1.5", &listed));
+        assert!(host_allowed(&host_of("192.168.1.5:3849"), &listed));
+        assert!(host_allowed("abcdefghij234567.onion", &listed));
+        assert!(!host_allowed("10.0.0.2", &listed));
+        assert!(!host_allowed("sub.abcdefghij234567.onion", &listed));
         for h in ["192.168.1.5", "abcdefghij234567.onion"] {
             assert!(!host_allowed(h, &[]), "{h} without BLVM_UI_ALLOWED_HOSTS");
         }
-        // `*` lets every Host in.
         let star = ["*".to_string()];
         assert!(host_allowed("evil.example", &star) && host_allowed("anything.test", &star));
         assert!(!host_allowed("", &star), "an empty Host is never fine");
-        // The same rule applies to the Origin of a mutating request.
         let h = headers(&[("host", "192.168.1.5:3849"), ("origin", "http://192.168.1.5:3849"), ("content-type", "application/json"), ("x-blvm-ui", "1")]);
-        assert!(check_mutation(&h, true, &some).is_ok());
+        assert!(check_mutation(&h, true, &listed).is_ok());
+        assert!(check_mutation(&h, true, &some).is_err(), "an unlisted address is refused");
         assert!(check_mutation(&h, true, &[]).is_err());
     }
 
@@ -658,9 +667,9 @@ mod tests {
         // The custom header.
         assert_eq!(code(&[("host", "127.0.0.1:3849"), ("content-type", "application/json")], true), StatusCode::FORBIDDEN);
         assert_eq!(code(&[("host", "127.0.0.1:3849"), ("content-type", "application/json"), ("x-blvm-ui", "0")], true), StatusCode::FORBIDDEN);
-        // ... which legacy routes do not need while the switch is off.
+        // check_mutation can still skip the header when the caller passes false. The routes do not: the constant is true.
         assert!(check_mutation(&headers(&[("host", "127.0.0.1:3849"), ("content-type", "application/json")]), false, &[]).is_ok());
-        assert!(!REQUIRE_UI_HEADER_ON_LEGACY_ROUTES, "documented default; flip it when the page sends the header");
+        assert!(REQUIRE_UI_HEADER_ON_LEGACY_ROUTES, "the page sends X-BLVM-UI on every post");
         // Allowed hosts (Umbrel).
         let umbrel = ["umbrel.local".to_string()];
         assert!(check_mutation(&headers(&[("host", "umbrel.local"), ("origin", "http://umbrel.local"), ("content-type", "application/json"), ("x-blvm-ui", "1")]), true, &umbrel).is_ok());
@@ -795,9 +804,9 @@ mod tests {
             let (c, _) = call(s.addr, "POST", path, &[("Content-Type", "text/plain")], b).await;
             assert_eq!(c, 415, "{path} simple form post");
         }
-        // The custom header is not required on legacy routes yet (documented switch).
+        // Legacy routes require the same custom header as the rest.
         let (c, _) = call(s.addr, "POST", "/api/rpc", &[JSON], b).await;
-        assert_eq!(c, 400, "reaches the handler");
+        assert_eq!(c, 403, "missing X-BLVM-UI");
         // Every API read needs an allowed Host, the status included (it carries peer addresses and, in
         // managed mode, the data folder); the page itself always arrives under one.
         let (c, v) = call(s.addr, "GET", "/api/status", &[("Host", "192.168.1.5:3849")], None).await;

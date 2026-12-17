@@ -541,9 +541,8 @@
       {:else if cur === "validation"}
         <h3 class="step-title" tabindex="-1">Validation</h3>
         <p class="ui-lead max-w-2xl">
-          During the first sync, blocks below the assume-valid height are accepted without re-checking their scripts
-          and signatures; every block above it is fully verified. This makes the first sync much faster. Only use a
-          height you trust.
+          The node can record an assume-valid height. On the node this console starts, script and signature
+          checks still run for every block. Only use a height you trust.
         </p>
         {#if net}
           <ValidationPicker

@@ -164,18 +164,42 @@ impl Default for ConsoleSettings {
     }
 }
 
-/// `console.json` in `dir`, or defaults when missing or unreadable.
-pub fn load_console(dir: &Path) -> ConsoleSettings {
+/// What [`read_console`] found.
+#[derive(Debug)]
+pub enum ConsoleFile {
+    /// The file is not there. A first run may create it.
+    Missing,
+    Parsed(ConsoleSettings),
+    /// The file exists and did not parse, or could not be read. Callers must not replace it.
+    Unreadable(String),
+}
+
+/// `console.json` in `dir`. A missing file is [`ConsoleFile::Missing`]. A parse or read error is
+/// [`ConsoleFile::Unreadable`] and leaves the bytes where they are.
+pub fn read_console(dir: &Path) -> ConsoleFile {
     let path = dir.join(CONSOLE_FILE);
     match std::fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice::<ConsoleSettings>(&bytes) {
-            Ok(s) => s,
+            Ok(s) => ConsoleFile::Parsed(s),
             Err(e) => {
                 tracing::warn!("console settings: cannot read {}: {e}", path.display());
-                ConsoleSettings::default()
+                ConsoleFile::Unreadable(e.to_string())
             }
         },
-        Err(_) => ConsoleSettings::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConsoleFile::Missing,
+        Err(e) => {
+            tracing::warn!("console settings: cannot read {}: {e}", path.display());
+            ConsoleFile::Unreadable(e.to_string())
+        }
+    }
+}
+
+/// `console.json` in `dir`, or defaults when missing or unreadable.
+/// Prefer [`read_console`] when a bad file must be kept.
+pub fn load_console(dir: &Path) -> ConsoleSettings {
+    match read_console(dir) {
+        ConsoleFile::Parsed(s) => s,
+        ConsoleFile::Missing | ConsoleFile::Unreadable(_) => ConsoleSettings::default(),
     }
 }
 
@@ -613,9 +637,11 @@ mod console_tests {
         assert_eq!(back.network.as_deref(), Some("signet"));
         assert!(back.stop_node_on_exit, "missing field takes its default");
 
-        // Garbage falls back to defaults instead of failing.
+        // Garbage is not a first run. Callers that only need settings see defaults. The file stays.
         std::fs::write(dir.join(CONSOLE_FILE), b"{not json").unwrap();
         assert_eq!(load_console(&dir), ConsoleSettings::default());
+        assert!(matches!(read_console(&dir), ConsoleFile::Unreadable(_)));
+        assert_eq!(std::fs::read(dir.join(CONSOLE_FILE)).unwrap(), b"{not json");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -29,7 +29,7 @@ export type NetworkInfo = {
 };
 
 /** When the `knownHeight` figures were set. They are approximate and only used while the live height is unknown. */
-export const KNOWN_HEIGHT_AS_OF = "2026-10-13";
+export const KNOWN_HEIGHT_AS_OF = "2026-12-17";
 
 const GB = 1_000_000_000;
 
@@ -45,7 +45,7 @@ export const NETWORKS: NetworkInfo[] = [
     p2pPort: 8333,
     diskBytes: 800 * GB,
     diskKind: "about",
-    knownHeight: 971_325,
+    knownHeight: 980_582,
   },
   {
     id: "testnet4",
@@ -58,7 +58,7 @@ export const NETWORKS: NetworkInfo[] = [
     p2pPort: 48333,
     diskBytes: null, // no figure published
     diskKind: "unmeasured",
-    knownHeight: 156_470,
+    knownHeight: 166_928,
   },
   {
     id: "testnet",
@@ -71,7 +71,7 @@ export const NETWORKS: NetworkInfo[] = [
     p2pPort: 18333,
     diskBytes: 100 * GB,
     diskKind: "over",
-    knownHeight: 5_158_765,
+    knownHeight: 5_417_378,
   },
   {
     id: "signet",
@@ -84,7 +84,7 @@ export const NETWORKS: NetworkInfo[] = [
     p2pPort: 38333,
     diskBytes: null, // no figure published
     diskKind: "unmeasured",
-    knownHeight: 326_255,
+    knownHeight: 335_636,
   },
   {
     id: "regtest",

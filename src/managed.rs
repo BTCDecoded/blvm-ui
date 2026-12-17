@@ -86,6 +86,8 @@ pub struct Console {
     /// The generated RPC login exists only in memory so far (it is written with the next save, and in any case
     /// before a node is started with it: see [`Console::persist_login`]).
     login_unsaved: std::sync::atomic::AtomicBool,
+    /// `console.json` exists and did not parse. Saves and starts are refused so the file is not replaced.
+    pub file_unreadable: bool,
     /// Peer-to-peer port for the node instead of the network's own, on loopback only. Tests only: a node in a
     /// test must not take a port that a real node of the person running the tests may be using.
     pub p2p_port: Option<u16>,
@@ -121,6 +123,7 @@ impl Console {
             auto_check: false,
             publish_rpc_login: false,
             login_unsaved: std::sync::atomic::AtomicBool::new(false),
+            file_unreadable: false,
             p2p_port: None,
             disk: Arc::new(Mutex::new(DiskCache::default())),
             last_pid: None,
@@ -130,7 +133,14 @@ impl Console {
 
     /// Read `console.json`, apply the environment and the bundle marker.
     pub fn load(state_dir: Option<PathBuf>, env: EnvOverrides, exe_dir: Option<PathBuf>) -> Self {
-        let settings = state_dir.as_deref().map(settings::load_console).unwrap_or_default();
+        let (settings, file_unreadable) = match state_dir.as_deref() {
+            Some(dir) => match settings::read_console(dir) {
+                settings::ConsoleFile::Parsed(s) => (s, false),
+                settings::ConsoleFile::Missing => (ConsoleSettings::default(), false),
+                settings::ConsoleFile::Unreadable(_) => (ConsoleSettings::default(), true),
+            },
+            None => (ConsoleSettings::default(), false),
+        };
         let facts = settings::state_dir_facts(state_dir.as_deref());
         let eff = settings::resolve_in(&settings, &env, exe_dir.as_deref(), facts);
         let mut c = Self {
@@ -151,6 +161,7 @@ impl Console {
             auto_check: false,
             publish_rpc_login: false,
             login_unsaved: std::sync::atomic::AtomicBool::new(false),
+            file_unreadable,
             p2p_port: None,
             disk: Arc::new(Mutex::new(DiskCache::default())),
             last_pid: None,
@@ -190,7 +201,7 @@ impl Console {
 
     /// Make sure a node started by this process has a login: generate one the first time and keep it.
     fn ensure_rpc_login(&mut self) {
-        if !self.is_managed() || self.is_external() || self.rpc_auth().is_some() {
+        if self.file_unreadable || !self.is_managed() || self.is_external() || self.rpc_auth().is_some() {
             return;
         }
         self.settings.rpc_user = Some("commons".into());
@@ -356,6 +367,11 @@ impl Console {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        if self.file_unreadable {
+            return Err(std::io::Error::other(
+                "console.json could not be read, so it was not replaced",
+            ));
+        }
         let r = match &self.state_dir {
             Some(d) => settings::save_console(d, &self.settings),
             None => Ok(()),
@@ -827,6 +843,15 @@ pub fn stamp(g: &mut LiveState) {
 /// that agent restores its own `desired.json` by itself, so the console then writes nothing at all; it only
 /// asks for a first start when there is no such file yet.
 pub async fn boot(state: &Shared) {
+    if state.read().await.console.file_unreadable {
+        tracing::error!("console.json could not be read; it was left unchanged and the node was not started");
+        let mut g = state.write().await;
+        g.snapshot.error = Some(
+            "console.json could not be read, so it was left unchanged. Fix the file or remove it, then restart the console.".into(),
+        );
+        stamp_power(&mut g);
+        return;
+    }
     let (agent, start, root) = {
         let g = state.read().await;
         let c = &g.console;
@@ -992,13 +1017,7 @@ fn valid_node_bin(s: &str) -> Result<PathBuf, String> {
 }
 
 fn valid_env_name(k: &str) -> bool {
-    !k.is_empty()
-        && k.len() <= 64
-        && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        && !k.as_bytes()[0].is_ascii_digit()
-        && !k.starts_with("LD_")
-        && !k.starts_with("DYLD_")
-        && k != "PATH"
+    crate::agent::env_name_allowed(k)
 }
 
 fn err(code: u16, msg: impl Into<String>) -> (u16, Value) {
@@ -1388,6 +1407,9 @@ async fn patch_settings_inner(state: &Shared, body: &Value) -> (u16, Value) {
         return err(400, "Send a JSON object.");
     };
     let mut g = state.write().await;
+    if g.console.file_unreadable {
+        return err(500, "console.json could not be read, so it was left unchanged. Fix the file or remove it, then restart the console.");
+    }
     if !g.console.wiping.is_empty() {
         return err(409, crate::agent::WIPING_MSG);
     }
@@ -1686,6 +1708,9 @@ async fn setup_inner(state: &Shared, body: &Value) -> (u16, Value) {
     let Some(mode) = obj.get("mode").and_then(Value::as_str).and_then(Mode::parse) else {
         return err(400, "mode must be \"managed\" or \"standalone\".");
     };
+    if state.read().await.console.file_unreadable {
+        return err(500, "console.json could not be read, so it was left unchanged. Fix the file or remove it, then restart the console.");
+    }
     let start = bool_field(body, &["start", "start_now"]).unwrap_or(false);
     let stop_on_exit = match bool_field(body, &["stop_on_exit", "stop_node_on_exit"]) {
         Some(b) => Some(b),
@@ -1986,6 +2011,9 @@ pub async fn node_action(state: &Shared, action: &str) -> NodeOutcome {
         }
         a => a,
     };
+    if matches!(action, "start" | "restart") && state.read().await.console.file_unreadable {
+        return fail("console.json could not be read, so the node was not started. Fix the file or remove it, then restart the console.");
+    }
     if matches!(action, "start" | "restart") {
         state.read().await.console.persist_login();
     }
@@ -3009,7 +3037,7 @@ mod tests {
     #[test]
     fn env_name_rules_block_loader_variables() {
         assert!(valid_env_name("RUST_LOG") && valid_env_name("BLVM_SCHNORR_PER_SIG"));
-        for bad in ["", "path", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "1ABC", "A-B", "A B"] {
+        for bad in ["", "path", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "GLIBC_TUNABLES", "MALLOC_CONF", "_RJEM_MALLOC_CONF", "1ABC", "A-B", "A B"] {
             assert!(!valid_env_name(bad), "{bad}");
         }
     }
