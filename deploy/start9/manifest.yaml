@@ -1,6 +1,6 @@
 id: blvm-ui
 title: Commons Node View
-version: 0.2.3
+version: 0.2.4
 release-notes: >-
   Optional console authentication, live modules & mining views, mempool and fee
   estimates, block inspector, privacy/P2P settings, log filtering, and diagnostics export.
