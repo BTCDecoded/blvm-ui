@@ -1,15 +1,56 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { cubicOut } from "svelte/easing";
+  import { fetchBlock } from "./api";
   import BlockCube from "./BlockCube.svelte";
+  import { fmt } from "./format";
   import Icon from "./Icon.svelte";
   import Light from "./Light.svelte";
+  import { fmtBytes } from "./networks";
   import { ui } from "./status.svelte";
-  import type { FeedItem } from "./types";
+  import type { BlockInfo, FeedItem } from "./types";
 
   const s = $derived(ui.snap);
   let known = $state(new Set<string>());
   let lastRpc = $state("");
+
+  // Block inspector drawer state.
+  let selectedHeight = $state<number | null>(null);
+  let blockInfo = $state<BlockInfo | null>(null);
+  let blockLoading = $state(false);
+  let blockErr = $state("");
+  let hashCopied = $state(false);
+
+  async function inspectHeight(height: number) {
+    selectedHeight = height;
+    blockLoading = true;
+    blockErr = "";
+    hashCopied = false;
+    try {
+      blockInfo = await fetchBlock({ height });
+    } catch (e) {
+      blockInfo = null;
+      blockErr = e instanceof Error ? e.message : `Could not load block ${height}.`;
+    } finally {
+      blockLoading = false;
+    }
+  }
+
+  function closeInspector() {
+    selectedHeight = null;
+    blockInfo = null;
+    blockErr = "";
+  }
+
+  async function copyHash(h: string) {
+    try {
+      await navigator.clipboard.writeText(h);
+      hashCopied = true;
+      setTimeout(() => (hashCopied = false), 1400);
+    } catch {
+      hashCopied = false;
+    }
+  }
 
   let stage = $state<HTMLOListElement | undefined>();
   let cubePx = $state(143);
@@ -171,14 +212,21 @@
           {#if slot.key === newestKey}
             <span class="newest-tag">Newest</span>
           {/if}
-          <BlockCube
-            item={slot.item}
-            leaving={i === 0}
-            newest={slot.key === newestKey}
-            flow={slot.key === newestKey}
-            fresh={i > 0 && !known.has(slot.item.key)}
-            jump={slot.item.jump ?? 0}
-          />
+          <button
+            type="button"
+            class="cube-btn"
+            aria-label={`Inspect block ${slot.item.end}`}
+            onclick={() => inspectHeight(slot.item.end)}
+          >
+            <BlockCube
+              item={slot.item}
+              leaving={i === 0}
+              newest={slot.key === newestKey}
+              flow={slot.key === newestKey}
+              fresh={i > 0 && !known.has(slot.item.key)}
+              jump={slot.item.jump ?? 0}
+            />
+          </button>
         {/if}
       </li>
     {/each}
@@ -192,9 +240,94 @@
     </div>
   </div>
 
+  {#if selectedHeight !== null}
+    <div class="inspector" role="region" aria-label={`Block ${selectedHeight} details`}>
+      <div class="insp-head">
+        <strong>Block #{fmt(selectedHeight)}</strong>
+        <div class="flex items-center gap-2">
+          {#if selectedHeight > 0}
+            <button type="button" class="ui-btn-ghost text-xs" onclick={() => inspectHeight((selectedHeight ?? 1) - 1)}>Prev</button>
+          {/if}
+          {#if s.local_height > (selectedHeight ?? 0)}
+            <button type="button" class="ui-btn-ghost text-xs" onclick={() => inspectHeight((selectedHeight ?? 0) + 1)}>Next</button>
+          {/if}
+          <button type="button" class="ui-btn-ghost text-xs" onclick={closeInspector}>Close</button>
+        </div>
+      </div>
+      {#if blockLoading}
+        <p class="ui-note mt-2">Loading block details…</p>
+      {:else if blockErr}
+        <p class="ui-note ui-bad mt-2">{blockErr}</p>
+      {:else if blockInfo}
+        <dl class="insp-grid">
+          <div class="insp-wide">
+            <dt>Hash</dt>
+            <dd class="flex items-center gap-2 font-mono text-xs break-all">
+              <span>{blockInfo.hash}</span>
+              <button type="button" class="ui-btn-ghost text-xs shrink-0" onclick={() => copyHash(blockInfo!.hash)}>
+                {hashCopied ? "Copied" : "Copy"}
+              </button>
+            </dd>
+          </div>
+          <div><dt>Time</dt><dd>{blockInfo.time ? new Date(blockInfo.time * 1000).toLocaleString() : "—"}</dd></div>
+          <div><dt>Transactions</dt><dd>{blockInfo.n_tx != null ? fmt(blockInfo.n_tx) : "—"}</dd></div>
+          <div><dt>Size</dt><dd>{blockInfo.size != null ? fmtBytes(blockInfo.size) : blockInfo.pruned_body ? "Pruned" : "—"}</dd></div>
+          <div><dt>Weight</dt><dd>{blockInfo.weight != null ? `${fmt(blockInfo.weight)} WU` : "—"}</dd></div>
+          <div><dt>Confirmations</dt><dd>{blockInfo.confirmations != null ? fmt(blockInfo.confirmations) : "—"}</dd></div>
+          <div><dt>Nonce</dt><dd class="font-mono">{blockInfo.nonce != null ? blockInfo.nonce : "—"}</dd></div>
+        </dl>
+      {/if}
+    </div>
+  {/if}
 </article>
 
 <style>
+  .cube-btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+  }
+  .cube-btn:focus-visible {
+    outline: 2px solid var(--color-orange);
+    outline-offset: 4px;
+    border-radius: 6px;
+  }
+  .inspector {
+    margin-top: 0.5rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--color-line);
+  }
+  .insp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    color: var(--color-cream);
+  }
+  .insp-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem 1.25rem;
+    margin-top: 0.65rem;
+    font-size: 0.88rem;
+  }
+  @media (min-width: 768px) {
+    .insp-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .insp-wide {
+    grid-column: 1 / -1;
+  }
+  .insp-grid dt {
+    color: var(--color-muted);
+    font-size: 0.78rem;
+  }
+  .insp-grid dd {
+    color: var(--color-cream);
+  }
   .blocks-card {
     flex: 0 0 auto;
   }

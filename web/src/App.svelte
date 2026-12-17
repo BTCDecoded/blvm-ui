@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ApiError, fetchStatus } from "./lib/api";
+  import { ApiError, fetchAuthStatus, fetchStatus, logoutConsole } from "./lib/api";
   import HomePanel from "./lib/HomePanel.svelte";
   import Icon from "./lib/Icon.svelte";
   import InsightsPanel from "./lib/InsightsPanel.svelte";
   import Light from "./lib/Light.svelte";
+  import LoginGate from "./lib/LoginGate.svelte";
   import NetworkPanel from "./lib/NetworkPanel.svelte";
   import SettingsPanel from "./lib/SettingsPanel.svelte";
   import LogsPanel from "./lib/LogsPanel.svelte";
@@ -49,25 +50,64 @@
   // False until the first /api/status has answered (or failed): the dashboard and the wizard both depend on
   // `setup_done`, so neither is drawn before that, and a finished setup never flashes the wizard.
   let settled = $state(false);
+  let authRequired = $state(false);
+  let authenticated = $state(true);
   // "Console Live" only once /api/status has really answered (ui.live starts true before any check).
-  const consoleLive = $derived(settled && ui.live);
+  const consoleLive = $derived(settled && ui.live && authenticated);
   // The chain the node reports, on every page (Home had none): "Mainnet", "Testnet3", ...
   const chain = $derived(consoleLive ? chainLabel(ui.snap.network) : "");
 
+  async function checkAuth() {
+    try {
+      const a = await fetchAuthStatus();
+      authRequired = a.required;
+      authenticated = a.authenticated;
+    } catch {
+      // Older host without /api/auth/status: proceed directly to /api/status.
+    }
+  }
+
   async function tick() {
+    if (authRequired && !authenticated) {
+      settled = true;
+      return;
+    }
     try {
       applySnap(await fetchStatus(AbortSignal.timeout(3000)));
+      authenticated = true;
     } catch (e) {
       ui.live = false;
-      ui.hostError = e instanceof ApiError && e.status === 403 ? e.message : "";
+      if (e instanceof ApiError && e.status === 401) {
+        authRequired = true;
+        authenticated = false;
+        ui.hostError = "";
+      } else {
+        ui.hostError = e instanceof ApiError && e.status === 403 ? e.message : "";
+      }
     } finally {
       settled = true;
     }
   }
 
+  async function onSignedIn() {
+    authenticated = true;
+    ui.hostError = "";
+    await tick();
+  }
+
+  async function signOut() {
+    try {
+      await logoutConsole();
+    } catch {
+      // Ignore network hiccup and lock the UI anyway.
+    }
+    authenticated = false;
+    ui.live = false;
+  }
+
   onMount(() => {
     if (ui.page === "node") setPage("insights");
-    tick();
+    void checkAuth().then(() => tick());
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
   });
@@ -91,6 +131,11 @@
         {#if chain}<span class="ui-chip" aria-label="Chain: {chain}">{chain}</span>{/if}
         <Light health="good" />
         <span role="status">Console Live</span>
+        {#if authRequired}
+          <button type="button" class="ui-btn-ghost ml-2 text-xs" onclick={signOut}>Sign out</button>
+        {/if}
+      {:else if settled && authRequired && !authenticated}
+        <span class="ui-chip">Locked</span>
       {:else if settled}
         <Light health="dead" />
         <span role="status">Console offline, retrying…</span>
@@ -99,7 +144,7 @@
   </header>
 
   <div class="relative z-10 flex min-h-0 flex-1">
-    {#if settled && !wizard}
+    {#if settled && authenticated && !wizard}
     <aside class="flex w-[4.5rem] shrink-0 flex-col border-r border-line py-4 sm:w-48">
       <nav class="flex flex-col gap-0.5 px-2" aria-label="Primary">
         {#each side as item}
@@ -128,6 +173,8 @@
           <span class="boot-ring" aria-hidden="true"></span>
           Connecting to the console…
         </div>
+      {:else if authRequired && !authenticated}
+        <LoginGate onsuccess={onSignedIn} />
       {:else if wizard}
         <Setup />
       {:else}

@@ -54,8 +54,7 @@ you finish it.
    computer, and installs it.
 6. **Storage and options** (desktop). Where the data goes, whether to start the node now, and whether to stop it when
    the console quits.
-7. **Modules.** Optional add-ons. Installing modules is **not available yet** (this host has no module routes): the step
-   says the list is not available and you can skip it. The *Modules* screenshot below is mock data.
+7. **Modules.** Optional add-ons (Stratum V2, Commons Pool, DATUM, Miniscript, ZeroMQ, Address Index, Selective Sync, Governance) that can be installed and toggled from Settings → Modules.
 8. **Summary.** What you picked and how much disk it needs. *Start* writes your choices and starts the node.
 
 | Pick a network | Get the node | Download |
@@ -144,11 +143,8 @@ What you see depends on the mode.
   disk, where the new one will continue from, and how much disk is free, then stops the node cleanly, **keeps the data
   of the network you leave**, and starts the other. Switching back picks up where it stopped. A switch is refused when
   less than 5 GB is free.
-* **Validation.** The assume-valid setting of the current network (same three choices and slider as the wizard).
-  Every block is still downloaded and its scripts and signatures are checked. The height is recorded for the node.
-  On the node this console starts, that height does not skip those checks. *Save*
-  stores it and shows the options the node will start with. The node reads the setting at start, so while it runs the
-  card says *Applies at the next start* and offers *Restart now* (it asks first).
+* **Privacy & P2P.** Accept inbound P2P connections (`listen`), self-advertisement (`enable_self_advertisement`), max outbound peers (`max_peers`), and optional Tor/SOCKS5 proxy (`[network] http_proxy`), written to `blvm.toml` before every start.
+* **Validation (Advanced).** Collapsed under Settings → Chain. Every block is still downloaded and its scripts and signatures are checked; the height is recorded for the node, and on the node this console starts that height does not skip those checks.
 * **Blocks to keep.** Block pruning for the current network (the same two choices, slider and number box as the wizard).
   *Save* stores it. Switching pruning **on or lower** over chain data that is already on disk asks first (the node then
   converts the store at its next start: slow, and it does not answer meanwhile). Going **back to a full node** from a store
@@ -164,10 +160,10 @@ What you see depends on the mode.
   checks, tests the new program, installs it, restarts the node, and **puts the old program back by itself** if the new
   one does not come up. On Linux only (see below). When updates are turned off, or left to an app store (`BLVM_UI_UPDATES`), the card says
   so.
-* **Modules.** Add-ons that run next to the node. Installing them is not available yet; the screenshot of this card is
-  mock data. Mining appears in the sidebar only once a mining module is installed and on.
-* **Console.** *Show the Logs page* (off by default; `show_logs` in `console.json`). Part of the sidebar rules: Home, Network,
+* **Modules.** Add-ons that run next to the node (`/api/modules*`). Install, enable/disable, or remove modules; Mining appears in the sidebar with live difficulty, network hashrate, module status, and reload controls once a mining module is installed and on.
+* **Console.** *Show the Logs page* (off by default; `show_logs` in `console.json`, with text search, level filtering, and download), *Download diagnostics* (redacted settings, status, and recent logs via `/api/diagnostics`), and *Check for console updates* (`/api/console/release`). Part of the sidebar rules: Home, Network,
   Settings are always there, Logs when the switch is on, and a module's page (Mining) when that module is installed and on.
+  Insights also includes a **Mempool & Fees** card (`getmempoolinfo` + `estimatesmartfee`), and clicking any block tile on the **Latest Blocks** rail opens an inline **Block Inspector** (`/api/block`).
 * **About.** Chain, node RPC, versions, uptime, and a per-network **Storage** list with free disk and the data folder.
   *Run setup again* is here.
 
@@ -484,6 +480,8 @@ All settings are environment variables. Runtime ones, for the console:
 | `BLVM_UI_NODE_VERSION` | managed: release version to show for the node program (set by packages that ship a known release) | none (shown as "Custom build") |
 | `BLVM_UI_UPDATES` | in-app node installs and updates: `1` (on), `0` (off), `store` (done by the app store instead). Wins over `console.json`. The first install is always allowed; this governs updates once a release is installed | `1` |
 | `BLVM_UI_ALLOWED_HOSTS` | comma-separated host names (no port) that may use the console besides localhost. An IP address or a `.onion` name is allowed only when it is listed. The token `*` accepts any `Host`. See [Security](#security) | none (loopback only) |
+| `BLVM_UI_PASSWORD` | optional password protecting all `/api/*` routes (except `/api/health` and `/api/auth/*`) with a signed `HttpOnly; SameSite=Strict` session cookie or `Authorization: Bearer <password>` | unset (auth off) |
+| `BLVM_UI_SESSION_SECRET` | optional persistent HMAC salt for session cookies across restarts (when `BLVM_UI_PASSWORD` is set) | random per start |
 | `BLVM_UI_SETUP` | `skip` hides the first-run setup | unset |
 | `BLVM_UI_PLATFORM` | testing only: pretend to be `linux-x86_64`, `linux-aarch64` or `unsupported` when choosing the release file | detected |
 | `BLVM_UI_PAGE_SIZE` | testing only: pretend the memory page size is this many bytes (a power of two, for example `16384`), to see the [page-size warning](#the-new-program-does-not-run-on-this-computer-jemalloc-unsupported-system-page-size) on a machine with 4 KB pages. Only matters for the `linux-aarch64` release | read from the system |
@@ -668,6 +666,8 @@ Without it the page loads but power, connect and the status itself are refused. 
 
 An `/api/*` path the console does not have answers `404` with a JSON body (never the page), and a request body larger
 than 64 KiB is `413`; the cards for features a smaller host lacks (updates, modules) say "not available".
+
+**Console login.** Set `BLVM_UI_PASSWORD` whenever the console is reachable beyond localhost without an authenticating reverse proxy (such as Umbrel). The host logs a startup warning if `BLVM_UI_LISTEN` is non-loopback and `BLVM_UI_PASSWORD` is unset. Ready-to-use deployment templates live under `deploy/` (`docker-compose.yml`, `blvm-ui.service`, `umbrel/`, `start9/`). For reproducible container builds, pass `--build-arg GEOIP_MONTH=YYYY-MM --build-arg GEOIP_SHA256=<sha256>` to `docker build`.
 
 **Downloads are checked, not signed.** The node program the console downloads comes only from
 `github.com/BTCDecoded/blvm/releases/download/` (redirects only to GitHub hosts, at most 120 MB). It is verified against the

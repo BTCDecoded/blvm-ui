@@ -1,0 +1,58 @@
+# Self-hosted two-container Commons Node View deployment.
+#
+#   BLVM_UI_PASSWORD="change-me" \
+#   BLVM_UI_ALLOWED_HOSTS="node.local,192.168.1.50" \
+#   BLVM_RPC_PASS="$(openssl rand -hex 24)" \
+#   docker compose -f deploy/docker-compose.yml up -d
+
+services:
+  agent:
+    image: ghcr.io/btcdecoded/blvm-ui:main
+    command: ["agent", "--root", "/data"]
+    restart: unless-stopped
+    user: "1000:1000"
+    healthcheck:
+      disable: true
+    environment:
+      BLVM_UI_DATA_ROOT: /data
+      BLVM_AGENT_RPC_BIND: 0.0.0.0
+      BLVM_RPC_USER: ${BLVM_RPC_USER:-commons}
+      BLVM_RPC_PASS: ${BLVM_RPC_PASS:?Set BLVM_RPC_PASS before starting}
+    volumes:
+      - blvm_data:/data
+    ports:
+      - "8333:8333"
+    networks:
+      - internal
+
+  web:
+    image: ghcr.io/btcdecoded/blvm-ui:main
+    restart: unless-stopped
+    user: "1000:1000"
+    depends_on:
+      - agent
+    environment:
+      BLVM_UI_LISTEN: 0.0.0.0:3849
+      BLVM_UI_MODE: managed
+      BLVM_UI_AGENT: external
+      BLVM_UI_DATA_ROOT: /data
+      BLVM_UI_STATE_DIR: /data
+      BLVM_UI_NODE_HOST: agent
+      BLVM_UI_RPC_USER: ${BLVM_RPC_USER:-commons}
+      BLVM_UI_RPC_PASS: ${BLVM_RPC_PASS:?Set BLVM_RPC_PASS before starting}
+      BLVM_UI_ALLOWED_HOSTS: ${BLVM_UI_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      BLVM_UI_PASSWORD: ${BLVM_UI_PASSWORD:?Set BLVM_UI_PASSWORD before exposing beyond loopback}
+    volumes:
+      - blvm_data:/data
+    ports:
+      # Bind to 127.0.0.1 by default; put behind TLS reverse proxy or change to 3849:3849 on a trusted LAN.
+      - "${BLVM_UI_HOST_BIND:-127.0.0.1:3849}:3849"
+    networks:
+      - internal
+
+volumes:
+  blvm_data:
+
+networks:
+  internal:
+    driver: bridge

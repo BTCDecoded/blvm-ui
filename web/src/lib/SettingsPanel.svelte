@@ -8,6 +8,7 @@
   import NetCarousel from "./NetCarousel.svelte";
   import NetworkCard from "./NetworkCard.svelte";
   import NodeCard from "./NodeCard.svelte";
+  import PrivacyCard from "./PrivacyCard.svelte";
   import { chainLabel, fmtBytes, networkById, networkLabel } from "./networks";
   import { isManaged, setPage, setSub, ui, type Sub } from "./status.svelte";
   import TabSwitch from "./TabSwitch.svelte";
@@ -179,6 +180,7 @@
         {/if}
       {:else if tab === "network"}
         {#if managed}<NetworkCard />{/if}
+        {#if managed}<PrivacyCard />{/if}
         <article class="panel ui-card">
           <div class="ui-head">
             <h2 class="ui-title"><Icon name="link" class="h-5 w-5 text-muted" /> Node Connection</h2>
@@ -230,8 +232,13 @@
           </article>
         {/if}
       {:else if tab === "chain"}
-        <ValidationCard />
         <PruningCard />
+        <details class="panel ui-card av-details">
+          <summary class="av-summary">Advanced: Assume-valid height (scripts still verified on this node)</summary>
+          <div class="mt-4">
+            <ValidationCard />
+          </div>
+        </details>
         {#if managed && s.managed}
           <article class="panel ui-card">
             <div class="ui-head">
@@ -389,5 +396,17 @@
       white-space: normal;
       overflow-wrap: anywhere;
     }
+  }
+  .av-details {
+    cursor: default;
+  }
+  .av-summary {
+    cursor: pointer;
+    font-size: 0.95rem;
+    color: var(--color-muted);
+    list-style: none;
+  }
+  .av-summary:hover {
+    color: var(--color-cream);
   }
 </style>

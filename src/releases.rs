@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 pub const GITHUB_API: &str = "https://api.github.com/repos/BTCDecoded/blvm/releases";
 pub const DOWNLOAD_PREFIX: &str = "https://github.com/BTCDecoded/blvm/releases/download/";
+pub const CONSOLE_GITHUB_API: &str = "https://api.github.com/repos/BTCDecoded/blvm-ui/releases";
+pub const CONSOLE_DOWNLOAD_PREFIX: &str = "https://github.com/BTCDecoded/blvm-ui/releases/download/";
 pub const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 /// "Check now" may bypass the cache this often.
 pub const MIN_FORCE_GAP: Duration = Duration::from_secs(60);
@@ -49,6 +51,18 @@ impl Default for Source {
         Self {
             api_url: GITHUB_API.into(),
             download_prefix: DOWNLOAD_PREFIX.into(),
+            extra_hosts: Vec::new(),
+            https_only: true,
+        }
+    }
+}
+
+impl Source {
+    /// Release source for Commons Node View (`blvm-ui`) self-update checks.
+    pub fn console_github() -> Self {
+        Self {
+            api_url: CONSOLE_GITHUB_API.into(),
+            download_prefix: CONSOLE_DOWNLOAD_PREFIX.into(),
             extra_hosts: Vec::new(),
             https_only: true,
         }
@@ -167,21 +181,34 @@ pub fn detect_platform() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "linux-x86_64",
         ("linux", "aarch64") => "linux-aarch64",
+        ("macos", "aarch64") => "macos-aarch64",
+        ("macos", "x86_64") => "macos-x86_64",
+        ("windows", "x86_64") => "windows-x86_64",
         _ => PLATFORM_UNSUPPORTED,
     }
 }
 
-/// [`detect_platform`], unless `BLVM_UI_PLATFORM` names one of the three values.
+/// [`detect_platform`], unless `BLVM_UI_PLATFORM` names a known platform value.
 pub fn platform() -> String {
     match std::env::var("BLVM_UI_PLATFORM").ok().as_deref().map(str::trim) {
-        Some(p @ ("linux-x86_64" | "linux-aarch64" | PLATFORM_UNSUPPORTED)) => p.to_string(),
+        Some(
+            p @ (
+                "linux-x86_64"
+                | "linux-aarch64"
+                | "macos-aarch64"
+                | "macos-x86_64"
+                | "windows-x86_64"
+                | PLATFORM_UNSUPPORTED
+            ),
+        ) => p.to_string(),
         _ => detect_platform().to_string(),
     }
 }
 
-/// `blvm-0.1.60-linux-x86_64` for tag `v0.1.60`.
+/// `blvm-0.1.60-linux-x86_64` (or `.exe` on Windows) for tag `v0.1.60`.
 pub fn asset_name(tag: &str, platform: &str) -> String {
-    format!("blvm-{}-{platform}", tag.trim_start_matches('v'))
+    let ext = if platform.starts_with("windows-") { ".exe" } else { "" };
+    format!("blvm-{}-{platform}{ext}", tag.trim_start_matches('v'))
 }
 
 /// `v0.1.60`, from `0.1.60` or `v0.1.60`. `None` when it does not look like a release number (the tag ends up

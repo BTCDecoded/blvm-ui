@@ -125,6 +125,7 @@ impl Daemon {
             rpc_auth: opts.rpc_auth.clone(),
             p2p_port: opts.p2p_port,
             p2p_listen_port: None,
+            extras: crate::agent::NodeConfigExtras::default(),
         };
         let agent = match &opts.ready {
             Some(r) => Agent::with_ready(cfg, opts.timings.clone(), Arc::clone(r)),
@@ -166,6 +167,13 @@ impl Daemon {
             rpc_auth: self.opts.rpc_auth.clone(),
             p2p_port: self.opts.p2p_port,
             p2p_listen_port: net.and_then(|n| self.opts.p2p_ports.get(n.id).copied()),
+            extras: crate::agent::NodeConfigExtras {
+                p2p_listen: d.p2p_listen,
+                max_peers: d.max_peers,
+                tor_proxy: d.tor_proxy.clone(),
+                self_advertise: d.self_advertise,
+                modules_disabled: d.modules_disabled.clone(),
+            },
         }
     }
 
@@ -619,6 +627,7 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
                 rpc_auth: None,
                 p2p_port: None,
                 p2p_listen_port: None,
+                extras: crate::agent::NodeConfigExtras::default(),
             },
             fast(),
         )

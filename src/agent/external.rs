@@ -239,6 +239,11 @@ impl Ext {
             restart_id: prev.restart_id + u64::from(restart),
             start_id: prev.start_id + u64::from(start),
             updated: now,
+            p2p_listen: cfg.extras.p2p_listen,
+            max_peers: cfg.extras.max_peers,
+            tor_proxy: cfg.extras.tor_proxy.clone(),
+            self_advertise: cfg.extras.self_advertise,
+            modules_disabled: cfg.extras.modules_disabled.clone(),
         };
         control::write_desired(&cfg.root, &d).map_err(|e| {
             format!("Cannot write {}: {e}", control::dir(&cfg.root).join(control::DESIRED_FILE).display())
@@ -274,7 +279,12 @@ impl Ext {
             && d.env == cfg.child_env
             && d.assume_valid == cfg.assume_valid
             && d.prune_keep_blocks == cfg.prune_keep_blocks
-            && d.rpc_port == cfg.rpc().as_deref().and_then(port_of);
+            && d.rpc_port == cfg.rpc().as_deref().and_then(port_of)
+            && d.p2p_listen == cfg.extras.p2p_listen
+            && d.max_peers == cfg.extras.max_peers
+            && d.tor_proxy == cfg.extras.tor_proxy
+            && d.self_advertise == cfg.extras.self_advertise
+            && d.modules_disabled == cfg.extras.modules_disabled;
         if d.generation == 0 || same {
             return;
         }

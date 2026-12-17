@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_daemon;
+pub mod auth;
 pub mod control;
 pub mod feed;
 pub mod fsutil;
@@ -7,6 +8,7 @@ pub mod geo;
 pub mod http;
 pub mod installer;
 pub mod managed;
+pub mod modules;
 pub mod networks;
 pub mod node_ctl;
 pub mod persist;

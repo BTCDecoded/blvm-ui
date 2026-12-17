@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { patchSettings } from "./api";
+  import { diagnosticsDownloadUrl, fetchConsoleRelease, patchSettings } from "./api";
   import Icon from "./Icon.svelte";
   import { ui } from "./status.svelte";
+  import type { ConsoleReleaseInfo } from "./types";
 
-  // The page switches of this console. For now one: the Logs page is off until the user turns it on.
-  // The switch shows the host's `show_logs` (status), so it also follows a change made from elsewhere.
   let err = $state("");
   let busy = $state(false);
+  let checking = $state(false);
+  let rel = $state<ConsoleReleaseInfo | null>(null);
+  let relErr = $state("");
   const on = $derived(ui.snap.show_logs === true);
 
   async function flip() {
@@ -23,6 +25,18 @@
     }
   }
 
+  async function checkUpdates() {
+    if (checking) return;
+    checking = true;
+    relErr = "";
+    try {
+      rel = await fetchConsoleRelease(true);
+    } catch (e) {
+      relErr = e instanceof Error ? e.message : "Could not check for console updates.";
+    } finally {
+      checking = false;
+    }
+  }
 </script>
 
 <article class="panel ui-card">
@@ -43,6 +57,33 @@
   </div>
   <p class="ui-note opt-help">Shows the node's raw log output. Off by default.</p>
   {#if err}<p class="ui-note ui-bad">{err}</p>{/if}
+
+  <div class="tools">
+    <a class="ui-btn-ghost" href={diagnosticsDownloadUrl()} download="blvm-ui-diagnostics.json">
+      Download diagnostics
+    </a>
+    <button type="button" class="ui-btn-ghost" disabled={checking} onclick={checkUpdates}>
+      {checking ? "Checking…" : "Check for console updates"}
+    </button>
+  </div>
+  <p class="ui-note opt-help">
+    Diagnostics export redacted settings, node status, and the last 200 log lines (no passwords).
+  </p>
+  {#if rel}
+    {#if rel.update_available && rel.latest}
+      <p class="ui-note ui-warn">
+        Commons Node View {rel.latest} is available (running {rel.current}).
+        {#if rel.notes_url}
+          <a class="underline" href={rel.notes_url} target="_blank" rel="noreferrer">Release notes</a>
+        {/if}
+      </p>
+    {:else if rel.offline}
+      <p class="ui-note">Could not reach GitHub right now ({rel.error || "offline"}).</p>
+    {:else}
+      <p class="ui-note">Commons Node View {rel.current} is up to date.</p>
+    {/if}
+  {/if}
+  {#if relErr}<p class="ui-note ui-bad">{relErr}</p>{/if}
 </article>
 
 <style>
@@ -58,5 +99,13 @@
   .opt-help {
     margin: 0 0 0.35rem;
     font-size: 0.85rem;
+  }
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.85rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--color-line);
   }
 </style>

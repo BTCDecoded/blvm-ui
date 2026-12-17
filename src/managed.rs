@@ -73,6 +73,7 @@ pub struct Console {
     pub job: installer::JobCell,
     /// Official releases (GitHub), cached.
     pub releases: Arc<releases::Cache>,
+    pub console_releases: Arc<releases::Cache>,
     pub installer_timings: installer::Timings,
     /// Pretend to be this platform (`linux-x86_64` ...) instead of `releases::platform()`. Tests.
     pub platform_override: Option<String>,
@@ -117,6 +118,7 @@ impl Console {
             switch: None,
             job: installer::new_cell(),
             releases: releases::Cache::new(releases::Source::default()),
+            console_releases: releases::Cache::new(releases::Source::console_github()),
             installer_timings: installer::Timings::default(),
             platform_override: None,
             page_size_override: None,
@@ -155,6 +157,7 @@ impl Console {
             switch: None,
             job: installer::new_cell(),
             releases: releases::Cache::new(releases::Source::default()),
+            console_releases: releases::Cache::new(releases::Source::console_github()),
             installer_timings: installer::Timings::default(),
             platform_override: None,
             page_size_override: None,
@@ -345,6 +348,13 @@ impl Console {
             rpc_auth: self.rpc_auth(),
             p2p_port: self.p2p_port,
             p2p_listen_port: None,
+            extras: crate::agent::NodeConfigExtras {
+                p2p_listen: self.settings.p2p_listen,
+                max_peers: self.settings.max_peers,
+                tor_proxy: self.settings.tor_proxy.clone(),
+                self_advertise: self.settings.self_advertise,
+                modules_disabled: self.settings.modules_disabled.clone(),
+            },
         }
     }
 
@@ -663,7 +673,7 @@ pub fn modules_pages_for<S: AsRef<str>>(enabled_modules: &[S]) -> Vec<String> {
         let id = m.as_ref();
         let id = id.strip_prefix("blvm-").unwrap_or(id);
         let page = match id {
-            "stratum-v2" | "datum" | "gridpool" => "mining",
+            "stratum-v2" | "commons-pool" | "datum" | "gridpool" => "mining",
             _ => continue,
         };
         if !out.iter().any(|p| p == page) {
@@ -673,15 +683,18 @@ pub fn modules_pages_for<S: AsRef<str>>(enabled_modules: &[S]) -> Vec<String> {
     out
 }
 
-fn stamp_console_fields(snap: &mut Snapshot, c: &Console) {
+fn stamp_console_fields(snap: &mut Snapshot, c: &Console, loaded_modules: &[String]) {
     snap.mode = c.eff.mode.as_str();
     snap.setup_done = c.eff.setup_done;
     // A node program this console can run: on disk here, or (agent in another container) one the agent says
     // it has, for instance the one baked into its image.
     snap.bundle_available = c.eff.node_bin.as_deref().is_some_and(|p| p.is_file())
         || (c.is_external() && c.agent.as_ref().is_some_and(|a| a.binary_found() == Some(true)));
-    // This host has no module store yet, so nothing can be installed: no module pages, in either mode.
-    snap.modules_pages = modules_pages_for::<String>(&[]);
+    snap.modules_pages = if c.is_managed() {
+        crate::modules::active_pages(&c.eff.data_root, &c.settings.modules_disabled, loaded_modules)
+    } else {
+        modules_pages_for(loaded_modules)
+    };
     snap.show_logs = c.settings.show_logs;
     stamp_disk(snap, c);
 }
@@ -715,9 +728,10 @@ fn stamp_disk(snap: &mut Snapshot, c: &Console) {
 /// what the node looks like while its RPC is not answering. Called from `stamp_power`, i.e. after
 /// every poll and every power action.
 pub fn stamp(g: &mut LiveState) {
+    let loaded = g.loaded_modules.clone();
     let c = &mut g.console;
     let snap = &mut g.snapshot;
-    stamp_console_fields(snap, c);
+    stamp_console_fields(snap, c, &loaded);
     let Some(agent) = c.agent.clone() else {
         snap.managed = None;
         return;
@@ -732,7 +746,7 @@ pub fn stamp(g: &mut LiveState) {
     if view.conflict {
         let (ui_uptime, ui_version, rpc) = (snap.ui_uptime.clone(), snap.ui_version.clone(), snap.rpc_addr.clone());
         *snap = Snapshot { ui_uptime, ui_version, ..Snapshot::disconnected(&rpc) };
-        stamp_console_fields(snap, c);
+        stamp_console_fields(snap, c, &loaded);
     }
 
     // A new process invalidates what the old one said about itself (design M.1).
@@ -1059,6 +1073,10 @@ pub fn settings_json(c: &Console) -> Value {
         "prune_min_blocks": networks::PRUNE_MIN_BLOCKS,
         "prune_effective": prune_effective_json(c),
         "p2p_ports": networks::ALL.iter().map(|n| (n.id.to_string(), c.p2p_port_for(n))).collect::<BTreeMap<_, _>>(),
+        "p2p_listen": s.p2p_listen.unwrap_or(true),
+        "max_peers": s.max_peers,
+        "tor_proxy": s.tor_proxy,
+        "self_advertise": s.self_advertise.unwrap_or(true),
         "child_env": s.child_env,
         "env_locked": c.eff.env_locked,
         "sources": {
@@ -1613,6 +1631,29 @@ async fn patch_settings_inner(state: &Shared, body: &Value) -> (u16, Value) {
                 }
                 s.child_env = out;
             }
+            "p2p_listen" => match v.as_bool() {
+                Some(b) => s.p2p_listen = Some(b),
+                None if v.is_null() => s.p2p_listen = None,
+                _ => return err(400, "p2p_listen must be a boolean."),
+            },
+            "self_advertise" => match v.as_bool() {
+                Some(b) => s.self_advertise = Some(b),
+                None if v.is_null() => s.self_advertise = None,
+                _ => return err(400, "self_advertise must be a boolean."),
+            },
+            "max_peers" => match v {
+                Value::Null => s.max_peers = None,
+                _ => match v.as_u64() {
+                    Some(n) if (1..=1000).contains(&n) => s.max_peers = Some(n as usize),
+                    _ => return err(400, "max_peers must be a whole number from 1 to 1000 (or null for default)."),
+                },
+            },
+            "tor_proxy" => match v {
+                Value::Null => s.tor_proxy = None,
+                Value::String(raw) if raw.trim().is_empty() => s.tor_proxy = None,
+                Value::String(raw) if valid_proxy_url(raw.trim()) => s.tor_proxy = Some(raw.trim().to_string()),
+                _ => return err(400, "tor_proxy must be a proxy URL such as socks5h://127.0.0.1:9050 (or empty)."),
+            },
             // Read-only or unknown: ignored, so the page can send back what it read.
             _ => {}
         }
@@ -2121,6 +2162,349 @@ pub async fn logs(state: &Shared, after: Option<u64>, limit: usize) -> Option<Va
     let lines: Vec<LogLine> = agent.logs(after, limit);
     let file = agent.config().log_path().map(|p| p.display().to_string());
     Some(json!({ "lines": lines, "file": file }))
+}
+
+fn valid_proxy_url(s: &str) -> bool {
+    if s.is_empty() || s.len() > 256 || s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\') {
+        return false;
+    }
+    let rest = s
+        .strip_prefix("socks5h://")
+        .or_else(|| s.strip_prefix("socks5://"))
+        .or_else(|| s.strip_prefix("http://"))
+        .or_else(|| s.strip_prefix("https://"))
+        .unwrap_or(s);
+    valid_rpc_addr(rest)
+}
+
+// ---- Modules (/api/modules*) ----------------------------------------------------------------
+
+pub async fn modules_json(state: &Shared) -> Value {
+    let g = state.read().await;
+    crate::modules::list_json(
+        &g.console.eff.data_root,
+        g.console.is_managed(),
+        &g.console.settings.modules_disabled,
+        &g.loaded_modules,
+    )
+}
+
+pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Value) {
+    let name = name.trim();
+    if !crate::modules::is_valid_module_name(name) {
+        return err(400, "Invalid module name.");
+    }
+    let (managed, unreadable, root, platform, rpc_addr, connected) = {
+        let g = state.read().await;
+        (
+            g.console.is_managed(),
+            g.console.file_unreadable,
+            g.console.eff.data_root.clone(),
+            g.console.platform(),
+            g.rpc_addr.clone(),
+            g.snapshot.connected,
+        )
+    };
+    if !managed {
+        return err(409, "Modules can only be managed when the console runs the node.");
+    }
+    if unreadable {
+        return err(500, "console.json could not be read, so it was left unchanged.");
+    }
+    match action {
+        "install" => {
+            let download = std::env::var("BLVM_UI_MODULE_DOWNLOAD").ok().as_deref() != Some("0");
+            match crate::modules::install_module(&root, name, &platform, download).await {
+                Ok(rec) => {
+                    {
+                        let mut g = state.write().await;
+                        g.console.settings.modules_disabled.retain(|m| m != name);
+                        let _ = g.console.save();
+                        g.console.reresolve();
+                        crate::state::stamp_power(&mut g);
+                    }
+                    if connected {
+                        let _ = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await;
+                    }
+                    (200, json!({ "ok": true, "module": rec }))
+                }
+                Err(e) => err(400, e),
+            }
+        }
+        "enable" => {
+            {
+                let mut g = state.write().await;
+                g.console.settings.modules_disabled.retain(|m| m != name);
+                if let Err(e) = g.console.save() {
+                    return err(500, format!("Could not save settings: {e}"));
+                }
+                g.console.reresolve();
+                crate::state::stamp_power(&mut g);
+            }
+            if connected {
+                let _ = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await;
+            }
+            (200, json!({ "ok": true }))
+        }
+        "disable" => {
+            {
+                let mut g = state.write().await;
+                if !g.console.settings.modules_disabled.iter().any(|m| m == name) {
+                    g.console.settings.modules_disabled.push(name.to_string());
+                }
+                if let Err(e) = g.console.save() {
+                    return err(500, format!("Could not save settings: {e}"));
+                }
+                g.console.reresolve();
+                crate::state::stamp_power(&mut g);
+            }
+            if connected {
+                let _ = crate::rpc::call_params(&rpc_addr, "unloadmodule", json!([name])).await;
+            }
+            (200, json!({ "ok": true }))
+        }
+        "remove" => {
+            if connected {
+                let _ = crate::rpc::call_params(&rpc_addr, "unloadmodule", json!([name])).await;
+            }
+            if let Err(e) = crate::modules::remove_module_files(&root, name) {
+                return err(500, e);
+            }
+            let mut g = state.write().await;
+            g.console.settings.modules_disabled.retain(|m| m != name);
+            g.loaded_modules.retain(|m| m != name);
+            let _ = g.console.save();
+            g.console.reresolve();
+            crate::state::stamp_power(&mut g);
+            (200, json!({ "ok": true }))
+        }
+        _ => err(404, "Unknown module action."),
+    }
+}
+
+// ---- Mining (/api/mining) -------------------------------------------------------------------
+
+pub async fn mining_json(state: &Shared) -> Value {
+    let (rpc_addr, connected, root, disabled, loaded_cached) = {
+        let g = state.read().await;
+        (
+            g.rpc_addr.clone(),
+            g.snapshot.connected,
+            g.console.eff.data_root.clone(),
+            g.console.settings.modules_disabled.clone(),
+            g.loaded_modules.clone(),
+        )
+    };
+    let (mining_info, live_loaded, commons_pool) = if connected {
+        let calls = vec![
+            crate::rpc::RpcCall::method("getmininginfo"),
+            crate::rpc::RpcCall::method("listmodules"),
+            crate::rpc::RpcCall::method("commons_status"),
+        ];
+        match crate::rpc::call_batch_calls(&rpc_addr, &calls).await {
+            Ok(mut ans) => {
+                let mi = ans.get_mut(0).and_then(Option::take);
+                let mods = ans
+                    .get_mut(1)
+                    .and_then(Option::take)
+                    .and_then(|v| v.as_array().cloned())
+                    .map(|arr| {
+                        arr.into_iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or(loaded_cached);
+                let cp = ans.get_mut(2).and_then(Option::take);
+                (mi, mods, cp)
+            }
+            Err(_) => (None, loaded_cached, None),
+        }
+    } else {
+        (None, loaded_cached, None)
+    };
+
+    let installed = crate::modules::discover_installed(&root, &disabled, &live_loaded);
+    let mining_modules: Vec<Value> = crate::modules::builtin_index()
+        .into_iter()
+        .filter(|e| e.category == "mining")
+        .map(|e| {
+            let inst = installed.iter().find(|i| i.name == e.name);
+            json!({
+                "name": e.name,
+                "title": e.title,
+                "description": e.description,
+                "ports": e.ports,
+                "installed": inst.is_some(),
+                "version": inst.map(|i| i.version.clone()),
+                "enabled": inst.is_some_and(|i| i.enabled),
+                "loaded": inst.is_some_and(|i| i.loaded),
+            })
+        })
+        .collect();
+
+    json!({
+        "connected": connected,
+        "blocks": mining_info.as_ref().and_then(|v| v.get("blocks")).and_then(Value::as_u64),
+        "difficulty": mining_info.as_ref().and_then(|v| v.get("difficulty")).and_then(Value::as_f64),
+        "network_hashps": mining_info.as_ref().and_then(|v| v.get("networkhashps")).and_then(Value::as_f64),
+        "pooled_tx": mining_info.as_ref().and_then(|v| v.get("pooledtx")).and_then(Value::as_u64),
+        "chain": mining_info.as_ref().and_then(|v| v.get("chain")).and_then(Value::as_str),
+        "modules": mining_modules,
+        "commons_pool": commons_pool,
+    })
+}
+
+pub async fn mining_reload(state: &Shared, name: &str) -> (u16, Value) {
+    let name = name.trim();
+    if !crate::modules::find_entry(name).is_some_and(|e| e.category == "mining") {
+        return err(400, "Unknown mining module.");
+    }
+    let rpc_addr = state.read().await.rpc_addr.clone();
+    match crate::rpc::call_params(&rpc_addr, "reloadmodule", json!([name])).await {
+        Ok(res) => (200, json!({ "ok": true, "result": res })),
+        Err(e) => err(502, format!("Could not reload {name}: {e}")),
+    }
+}
+
+// ---- Block inspector (/api/block) -----------------------------------------------------------
+
+pub async fn block_json(state: &Shared, height: Option<u64>, hash: Option<&str>) -> (u16, Value) {
+    let rpc_addr = state.read().await.rpc_addr.clone();
+    let block_hash = if let Some(h) = hash {
+        let h = h.trim();
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return err(400, "hash must be a 64-character hex block hash.");
+        }
+        h.to_ascii_lowercase()
+    } else if let Some(h) = height {
+        match crate::rpc::call_params(&rpc_addr, "getblockhash", json!([h])).await {
+            Ok(v) => match v.as_str() {
+                Some(s) => s.to_string(),
+                None => return err(502, "Node returned an unexpected block hash."),
+            },
+            Err(e) => return err(404, format!("Block {h} not found: {e}")),
+        }
+    } else {
+        return err(400, "Provide height or hash.");
+    };
+
+    match crate::rpc::call_params(&rpc_addr, "getblock", json!([block_hash, 1])).await {
+        Ok(b) => {
+            let n_tx = b
+                .get("nTx")
+                .and_then(Value::as_u64)
+                .or_else(|| b.get("tx").and_then(Value::as_array).map(|a| a.len() as u64));
+            (
+                200,
+                json!({
+                    "hash": b.get("hash").and_then(Value::as_str).unwrap_or(&block_hash),
+                    "height": b.get("height").and_then(Value::as_u64).or(height),
+                    "confirmations": b.get("confirmations").and_then(Value::as_i64),
+                    "time": b.get("time").and_then(Value::as_u64),
+                    "mediantime": b.get("mediantime").and_then(Value::as_u64),
+                    "n_tx": n_tx,
+                    "size": b.get("size").and_then(Value::as_u64),
+                    "strippedsize": b.get("strippedsize").and_then(Value::as_u64),
+                    "weight": b.get("weight").and_then(Value::as_u64),
+                    "version": b.get("version").and_then(Value::as_i64),
+                    "merkleroot": b.get("merkleroot").and_then(Value::as_str),
+                    "bits": b.get("bits").and_then(Value::as_str),
+                    "nonce": b.get("nonce").and_then(Value::as_u64),
+                    "difficulty": b.get("difficulty").and_then(Value::as_f64),
+                    "previousblockhash": b.get("previousblockhash").and_then(Value::as_str),
+                    "nextblockhash": b.get("nextblockhash").and_then(Value::as_str),
+                    "pruned_body": false,
+                }),
+            )
+        }
+        Err(_) => match crate::rpc::call_params(&rpc_addr, "getblockheader", json!([block_hash, true])).await {
+            Ok(b) => (
+                200,
+                json!({
+                    "hash": b.get("hash").and_then(Value::as_str).unwrap_or(&block_hash),
+                    "height": b.get("height").and_then(Value::as_u64).or(height),
+                    "confirmations": b.get("confirmations").and_then(Value::as_i64),
+                    "time": b.get("time").and_then(Value::as_u64),
+                    "mediantime": b.get("mediantime").and_then(Value::as_u64),
+                    "n_tx": b.get("nTx").and_then(Value::as_u64),
+                    "size": Value::Null,
+                    "strippedsize": Value::Null,
+                    "weight": Value::Null,
+                    "version": b.get("version").and_then(Value::as_i64),
+                    "merkleroot": b.get("merkleroot").and_then(Value::as_str),
+                    "bits": b.get("bits").and_then(Value::as_str),
+                    "nonce": b.get("nonce").and_then(Value::as_u64),
+                    "difficulty": b.get("difficulty").and_then(Value::as_f64),
+                    "previousblockhash": b.get("previousblockhash").and_then(Value::as_str),
+                    "nextblockhash": b.get("nextblockhash").and_then(Value::as_str),
+                    "pruned_body": true,
+                }),
+            ),
+            Err(e) => err(404, format!("Block not found: {e}")),
+        },
+    }
+}
+
+// ---- Operator tooling: diagnostics & console self-update (/api/diagnostics, /api/console/release) ----
+
+pub async fn diagnostics_json(state: &Shared) -> Value {
+    let (settings, snapshot, platform, page_size, agent, loaded_modules) = {
+        let g = state.read().await;
+        let mut s = settings_json(&g.console);
+        // Redact any sensitive-looking child_env values so exports are safe to attach to support tickets.
+        if let Some(env_map) = s.get_mut("child_env").and_then(Value::as_object_mut) {
+            for (k, v) in env_map.iter_mut() {
+                let ku = k.to_ascii_uppercase();
+                if ku.contains("PASS") || ku.contains("SECRET") || ku.contains("TOKEN") || ku.contains("KEY") {
+                    *v = json!("<redacted>");
+                }
+            }
+        }
+        (
+            s,
+            g.snapshot.clone(),
+            g.console.platform(),
+            g.console.local_facts().page_size,
+            g.console.agent.clone(),
+            g.loaded_modules.clone(),
+        )
+    };
+    let recent_logs: Vec<LogLine> = match agent {
+        Some(a) => a.logs(None, 200),
+        None => Vec::new(),
+    };
+    json!({
+        "generated_at": crate::persist::unix_now(),
+        "console_version": format!("v{}", env!("CARGO_PKG_VERSION")),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "platform": platform,
+        "page_size": page_size,
+        "loaded_modules": loaded_modules,
+        "settings": settings,
+        "snapshot": snapshot,
+        "recent_logs": recent_logs,
+    })
+}
+
+pub async fn console_release_json(state: &Shared, force: bool) -> Value {
+    let cache = state.read().await.console.console_releases.clone();
+    let fetched = cache.get(force).await;
+    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let latest = releases::latest(&fetched.releases);
+    let latest_tag = latest.map(|r| r.tag.clone());
+    let update_available = latest_tag
+        .as_deref()
+        .is_some_and(|tag| releases::version_gt(tag, &current));
+    json!({
+        "current": current,
+        "latest": latest_tag,
+        "published_at": latest.and_then(|r| r.published_at),
+        "notes_url": latest.map(|r| r.html_url.clone()),
+        "update_available": update_available,
+        "offline": fetched.error.is_some() && fetched.releases.is_empty(),
+        "error": fetched.error,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3797,6 +4181,7 @@ mod tests {
             rpc_auth: None,
             p2p_port: Some(p2p),
             p2p_listen_port: None,
+            extras: crate::agent::NodeConfigExtras::default(),
         };
         let old_agent = Agent::new(old_cfg.clone(), Timings::default());
         old_agent.start().await.unwrap();

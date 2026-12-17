@@ -727,28 +727,57 @@ fn short(s: &str) -> String {
     }
 }
 
-/// Look at the first bytes of the file: a Linux program on another system, or for another CPU, is named as
-/// what it is before anything is run (some systems answer an unrunnable file with a shell's error text).
+/// Look at the first bytes of the file: an ELF (Linux), Mach-O (macOS), or PE (Windows) binary built for
+/// another OS or CPU is named as what it is before anything is run.
 fn check_format(head: &[u8], platform: &str, os: &str, arch: &str) -> Result<(), String> {
-    if head.len() < 20 || &head[..4] != b"\x7fELF" {
-        return Ok(()); // not an ELF file: let running it say what is wrong
-    }
     let unsupported = |why: String| {
         Err(format!(
             "Unsupported platform: this program is built for {platform} but this computer is {os} {arch}{why}. Nothing was installed."
         ))
     };
-    if os != "linux" {
-        return unsupported(String::new());
+    if head.len() >= 20 && &head[..4] == b"\x7fELF" {
+        if os != "linux" {
+            return unsupported(String::new());
+        }
+        let machine = u16::from_le_bytes([head[18], head[19]]);
+        let built_for = match machine {
+            0x3e => "x86_64",
+            0xb7 => "aarch64",
+            _ => return Ok(()),
+        };
+        if built_for != arch {
+            return unsupported(format!(" (the file is for {built_for})"));
+        }
+        return Ok(());
     }
-    let machine = u16::from_le_bytes([head[18], head[19]]);
-    let built_for = match machine {
-        0x3e => "x86_64",
-        0xb7 => "aarch64",
-        _ => return Ok(()),
-    };
-    if built_for != arch {
-        return unsupported(format!(" (the file is for {built_for})"));
+    if head.len() >= 8 {
+        let magic = &head[..4];
+        let is_macho_64 = magic == b"\xcf\xfa\xed\xfe" || magic == b"\xfe\xed\xfa\xcf";
+        let is_macho_fat = magic == b"\xca\xfe\xba\xbe" || magic == b"\xbe\xba\xfe\xca";
+        if is_macho_64 || is_macho_fat {
+            if os != "macos" {
+                return unsupported(" (Mach-O binary for macOS)".into());
+            }
+            if is_macho_64 {
+                let cputype = if magic == b"\xcf\xfa\xed\xfe" {
+                    u32::from_le_bytes([head[4], head[5], head[6], head[7]])
+                } else {
+                    u32::from_be_bytes([head[4], head[5], head[6], head[7]])
+                };
+                let built_for = match cputype {
+                    0x0100_0007 => "x86_64",
+                    0x0100_000c => "aarch64",
+                    _ => return Ok(()),
+                };
+                if built_for != arch {
+                    return unsupported(format!(" (the file is for {built_for})"));
+                }
+            }
+            return Ok(());
+        }
+    }
+    if head.len() >= 2 && &head[..2] == b"MZ" && os != "windows" {
+        return unsupported(" (Windows executable)".into());
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 name: Tests
 
-# The image workflow builds the container. This one runs the crate's tests.
+# Runs the Rust suite, Svelte typecheck/build, and real-host E2E smoke tests.
 on:
   push:
     branches: [main]
@@ -17,5 +17,23 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: cargo test
         run: cargo test
+
+      - name: web check and build
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm run build
+
+      - name: real-host E2E smoke test
+        run: |
+          cargo build --bin blvm-ui-next
+          npm --prefix web test

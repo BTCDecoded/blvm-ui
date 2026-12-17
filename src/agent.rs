@@ -180,15 +180,45 @@ fn toml_string(s: &str) -> String {
     out
 }
 
+/// Additional P2P, privacy, and module settings written into the node's `blvm.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeConfigExtras {
+    pub p2p_listen: Option<bool>,
+    pub max_peers: Option<usize>,
+    pub tor_proxy: Option<String>,
+    pub self_advertise: Option<bool>,
+    pub modules_disabled: Vec<String>,
+}
+
 /// The text of `blvm.toml`, written before every start. `transport_preference` is the one key the node insists
 /// on in a config file (a file without it is rejected as a whole, and the node then runs with its defaults: no
 /// login at all), and `tcponly` is what it uses when there is no file. Top-level keys come before the first
 /// table. `[rpc_auth]` is present only with a login; `[storage.pruning]` only when `prune_keep_blocks` is set.
 pub fn node_config_toml(auth: Option<&RpcAuth>, prune_keep_blocks: Option<u64>) -> String {
+    node_config_toml_with_extras(auth, prune_keep_blocks, &NodeConfigExtras::default())
+}
+
+pub fn node_config_toml_with_extras(
+    auth: Option<&RpcAuth>,
+    prune_keep_blocks: Option<u64>,
+    extras: &NodeConfigExtras,
+) -> String {
     let mut out = String::from(
         "# Written by Commons Node View before every start of the node. Changes here are overwritten.\n\
          transport_preference = \"tcponly\"\n",
     );
+    if let Some(listen) = extras.p2p_listen {
+        out.push_str(&format!("listen = {listen}\n"));
+    }
+    if let Some(max_peers) = extras.max_peers {
+        out.push_str(&format!("max_peers = {max_peers}\n"));
+    }
+    if let Some(adv) = extras.self_advertise {
+        out.push_str(&format!("enable_self_advertisement = {adv}\n"));
+    }
+    if let Some(proxy) = extras.tor_proxy.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("\n[network]\nhttp_proxy = {}\n", toml_string(proxy.trim())));
+    }
     if let Some(auth) = auth {
         out.push_str(&format!(
             "\n[rpc_auth]\nrequired = true\nusername = {}\npassword = {}\n",
@@ -198,6 +228,17 @@ pub fn node_config_toml(auth: Option<&RpcAuth>, prune_keep_blocks: Option<u64>) 
     }
     if let Some(n) = prune_keep_blocks {
         out.push_str(&pruning_toml(n));
+    }
+    if !extras.modules_disabled.is_empty() {
+        let items: Vec<String> = extras
+            .modules_disabled
+            .iter()
+            .map(|m| toml_string(m))
+            .collect();
+        out.push_str(&format!(
+            "\n[modules]\ndisabled_modules = [{}]\n",
+            items.join(", ")
+        ));
     }
     out
 }
@@ -227,9 +268,18 @@ pub fn pruning_toml(n: u64) -> String {
 
 /// Write `<net_dir>/blvm.toml` (mode 0600, replaced atomically).
 pub fn write_node_config(net_dir: &Path, auth: Option<&RpcAuth>, prune_keep_blocks: Option<u64>) -> std::io::Result<()> {
+    write_node_config_with_extras(net_dir, auth, prune_keep_blocks, &NodeConfigExtras::default())
+}
+
+pub fn write_node_config_with_extras(
+    net_dir: &Path,
+    auth: Option<&RpcAuth>,
+    prune_keep_blocks: Option<u64>,
+    extras: &NodeConfigExtras,
+) -> std::io::Result<()> {
     crate::fsutil::write_atomic_bytes(
         &net_dir.join(NODE_CONFIG_FILE),
-        node_config_toml(auth, prune_keep_blocks).as_bytes(),
+        node_config_toml_with_extras(auth, prune_keep_blocks, extras).as_bytes(),
         Some(0o600),
     )
 }
@@ -270,6 +320,8 @@ pub struct AgentConfig {
     /// Port for `--listen-addr` when not the network's own, on `0.0.0.0` like the default (the Umbrel app
     /// publishes it: `BLVM_AGENT_P2P_PORT_<NET>`). `p2p_port` wins when both are set.
     pub p2p_listen_port: Option<u16>,
+    /// Extra P2P, privacy, and module keys written to `blvm.toml`.
+    pub extras: NodeConfigExtras,
 }
 
 impl AgentConfig {
@@ -1201,7 +1253,7 @@ impl Inner {
         // The config file is written before every start, with or without a login: the node reads `./blvm.toml`
         // from its working folder even when it is not told which file to use, so a file left from an earlier
         // start (with a login, or with pruning) must never be applied by accident.
-        if let Err(e) = write_node_config(&dir, cfg.rpc_auth.as_ref(), cfg.prune_keep_blocks) {
+        if let Err(e) = write_node_config_with_extras(&dir, cfg.rpc_auth.as_ref(), cfg.prune_keep_blocks, &cfg.extras) {
             return self.fail_start(epoch, format!("Cannot write {}: {e}", dir.join(NODE_CONFIG_FILE).display()));
         }
         // Remember in `meta.json` that this folder has been used by a pruning node: the node starts deleting old
@@ -2375,6 +2427,7 @@ esac
             rpc_addr: Some(free_addr()),
             p2p_port: Some(free_port()),
             p2p_listen_port: None,
+            extras: NodeConfigExtras::default(),
         }
     }
 
@@ -2789,6 +2842,7 @@ esac
             rpc_auth: None,
             p2p_port: None,
             p2p_listen_port: None,
+            extras: NodeConfigExtras::default(),
         };
         assert_eq!(
             build_args(&c, regtest),
@@ -3051,6 +3105,24 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         assert_eq!(t["rpc_auth"]["username"].as_str(), Some("commons"));
         assert_eq!(t["storage"]["pruning"]["mode"]["type"].as_str(), Some("normal"));
         assert_eq!(t["storage"]["pruning"]["min_blocks_to_keep"].as_integer(), Some(288));
+
+        // Privacy, P2P, and disabled modules serialize cleanly as valid TOML.
+        let extras = NodeConfigExtras {
+            p2p_listen: Some(false),
+            max_peers: Some(24),
+            tor_proxy: Some("socks5h://127.0.0.1:9050".into()),
+            self_advertise: Some(false),
+            modules_disabled: vec!["blvm-stratum-v2".into()],
+        };
+        let t = parse(&node_config_toml_with_extras(Some(&login()), None, &extras));
+        assert_eq!(t["listen"].as_bool(), Some(false));
+        assert_eq!(t["max_peers"].as_integer(), Some(24));
+        assert_eq!(t["enable_self_advertisement"].as_bool(), Some(false));
+        assert_eq!(t["network"]["http_proxy"].as_str(), Some("socks5h://127.0.0.1:9050"));
+        assert_eq!(
+            t["modules"]["disabled_modules"].as_array().unwrap()[0].as_str(),
+            Some("blvm-stratum-v2")
+        );
     }
 
     #[test]

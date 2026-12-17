@@ -35,6 +35,9 @@ async fn main() -> Result<()> {
     if let Some(w) = blvm_ui_next::http::lan_listen_warning(listen, blvm_ui_next::http::allowed_hosts_configured()) {
         tracing::warn!("{w}");
     }
+    if let Some(w) = blvm_ui_next::auth::lan_auth_warning(listen, blvm_ui_next::auth::process_auth().enabled()) {
+        tracing::warn!("{w}");
+    }
     // Mode, settings and (managed) the node agent. In standalone mode with no `console.json` this is
     // the same as before: the target is BLVM_UI_RPC, else 127.0.0.1:48332.
     let console = managed::Console::from_process();

@@ -53,6 +53,13 @@ pub struct Desired {
     pub start_id: u64,
     /// Unix seconds of the write (informational).
     pub updated: u64,
+    /// Optional P2P / privacy settings written to the node's `blvm.toml`.
+    pub p2p_listen: Option<bool>,
+    pub max_peers: Option<usize>,
+    pub tor_proxy: Option<String>,
+    pub self_advertise: Option<bool>,
+    /// Module names disabled by the operator (written under `[modules] disabled_modules`).
+    pub modules_disabled: Vec<String>,
 }
 
 impl Default for Desired {
@@ -70,6 +77,11 @@ impl Default for Desired {
             restart_id: 0,
             start_id: 0,
             updated: 0,
+            p2p_listen: None,
+            max_peers: None,
+            tor_proxy: None,
+            self_advertise: None,
+            modules_disabled: Vec::new(),
         }
     }
 }

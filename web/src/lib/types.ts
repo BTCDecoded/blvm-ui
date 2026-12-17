@@ -104,6 +104,80 @@ export type Snapshot = {
   /** Block pruning (the console's setting for the current network plus what the node and the console's own probe
    *  say about it). Absent on an older host: treated as a full node. */
   pruning?: Pruning;
+  mempool?: MempoolView | null;
+  fees?: FeeEstimatesView | null;
+};
+
+export type MempoolView = {
+  size: number;
+  bytes: number;
+  usage: number;
+  max_mempool: number;
+  min_fee_sat_vb?: number | null;
+  loaded: boolean;
+};
+
+export type FeeEstimatesView = {
+  fast_sat_vb?: number | null;
+  normal_sat_vb?: number | null;
+  economy_sat_vb?: number | null;
+};
+
+export type AuthStatus = {
+  required: boolean;
+  authenticated: boolean;
+};
+
+export type BlockInfo = {
+  hash: string;
+  height: number | null;
+  confirmations: number | null;
+  time: number | null;
+  mediantime: number | null;
+  n_tx: number | null;
+  size: number | null;
+  strippedsize: number | null;
+  weight: number | null;
+  version: number | null;
+  merkleroot: string | null;
+  bits: string | null;
+  nonce: number | null;
+  difficulty: number | null;
+  previousblockhash: string | null;
+  nextblockhash: string | null;
+  pruned_body: boolean;
+};
+
+export type MiningModuleRow = {
+  name: string;
+  title: string;
+  description: string;
+  ports: number[];
+  installed: boolean;
+  version: string | null;
+  enabled: boolean;
+  loaded: boolean;
+};
+
+export type MiningStatus = {
+  connected: boolean;
+  blocks: number | null;
+  difficulty: number | null;
+  network_hashps: number | null;
+  pooled_tx: number | null;
+  chain: string | null;
+  modules: MiningModuleRow[];
+  commons_pool: Record<string, unknown> | null;
+};
+
+export type ConsoleReleaseInfo = {
+  current: string;
+  latest: string | null;
+  published_at: number | null;
+  notes_url: string | null;
+  update_available: boolean;
+  offline: boolean;
+  error: string | null;
 };
 
 /**
@@ -489,6 +563,14 @@ export type ConsoleSettings = {
   prune_effective?: PruneEffective | null;
   /** Host only, read-only. Network id to the P2P port its node listens on (`BLVM_AGENT_P2P_PORT_<NET>` on Umbrel). */
   p2p_ports?: Partial<Record<NetworkId, number>>;
+  /** Accept inbound P2P connections (default true). */
+  p2p_listen?: boolean;
+  /** Maximum outbound peers (`null` = node default). */
+  max_peers?: number | null;
+  /** Proxy URL such as `socks5h://127.0.0.1:9050` (`null` = none). */
+  tor_proxy?: string | null;
+  /** Advertise this node's own address to peers (default true). */
+  self_advertise?: boolean;
   /** Host only, patch only: delete the chain data of a network that goes from pruned back to full. */
   confirm_wipe?: boolean;
   /** Host only, in an answer: what the change costs (converting an existing store is slow). */

@@ -1,0 +1,76 @@
+id: blvm-ui
+title: Commons Node View
+version: 0.2.3
+release-notes: >-
+  Optional console authentication, live modules & mining views, mempool and fee
+  estimates, block inspector, privacy/P2P settings, log filtering, and diagnostics export.
+license: MIT
+wrapper-repo: https://github.com/BTCDecoded/blvm-ui
+upstream-repo: https://github.com/BTCDecoded/blvm-ui
+support-site: https://github.com/BTCDecoded/blvm-ui/issues
+marketing-site: https://thebitcoincommons.org/
+build: ["docker"]
+description:
+  short: Web console and managed Bitcoin Commons (BLVM) full node
+  long: >-
+    Commons Node View runs and monitors a Bitcoin Commons (BLVM) node with live
+    sync progress, peer globe, mempool & fee estimates, block inspection,
+    pruning, Tor/P2P settings, logs, and optional modules.
+assets:
+  license: LICENSE
+main:
+  type: docker
+  image: main
+  entrypoint: blvm-ui-next
+  args: []
+  mounts:
+    main: /data
+  gpu-acceleration: false
+health-checks:
+  main:
+    name: Console HTTP
+    success-message: Commons Node View is ready
+    type: script
+config: ~
+properties: ~
+volumes:
+  main:
+    type: data
+interfaces:
+  main:
+    name: Commons Node View
+    description: Web console for your BLVM Bitcoin node
+    tor-config:
+      port-mapping:
+        80: "3849"
+    lan-config:
+      443:
+        ssl: true
+        internal: 3849
+    ui: true
+    protocols:
+      - tcp
+      - http
+dependencies: {}
+backup:
+  create:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args: ["duplicity", "create", "/mnt/backup", "/data/console.json"]
+    mounts:
+      BACKUP: /mnt/backup
+      main: /data
+  restore:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args: ["duplicity", "restore", "/mnt/backup", "/data/console.json"]
+    mounts:
+      BACKUP: /mnt/backup
+      main: /data
+migrations:
+  from: {}
+  to: {}
