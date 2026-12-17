@@ -2,7 +2,7 @@ manifestVersion: 1
 id: btc-commons-node-view
 category: bitcoin
 name: Commons Node View
-version: "0.2.3"
+version: "0.2.4"
 tagline: Web console and managed Bitcoin Commons (BLVM) node
 description: >-
   Commons Node View downloads, runs, and monitors a Bitcoin Commons (BLVM) node
