@@ -19,12 +19,12 @@ services:
       BLVM_AGENT_RPC_BIND: 0.0.0.0
       BLVM_RPC_USER: commons
       BLVM_RPC_PASS: ${APP_PASSWORD}
-      # Avoid colliding with Bitcoin Core's 8333 on the same Umbrel host.
-      BLVM_AGENT_P2P_PORT_MAINNET: 8335
+      # Umbrel's Bitcoin Node holds 8333, so mainnet listens on 8334.
+      BLVM_AGENT_P2P_PORT_MAINNET: 8334
     volumes:
       - ${APP_DATA_DIR}/data:/data
     ports:
-      - "8335:8335"
+      - "8334:8334"
 
   web:
     image: ghcr.io/btcdecoded/blvm-ui:0.2.4
@@ -42,6 +42,8 @@ services:
       BLVM_UI_RPC_USER: commons
       BLVM_UI_RPC_PASS: ${APP_PASSWORD}
       BLVM_UI_UPDATES: store
+      # Same port the agent publishes, so Settings prints 8334.
+      BLVM_AGENT_P2P_PORT_MAINNET: 8334
       # Umbrel's app_proxy terminates login and forwards the browser Host header.
       BLVM_UI_ALLOWED_HOSTS: ${DEVICE_DOMAIN_NAME},${APP_HIDDEN_SERVICE},umbrel.local,btc-commons-node-view_web_1
     volumes:
