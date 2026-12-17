@@ -59,7 +59,7 @@ import { createManaged, NETS } from "./managed.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = process.env.MOCK_DIST ? normalize(process.env.MOCK_DIST) : join(HERE, "..", "dist");
 const PORT = Number(process.env.MOCK_PORT || 3850);
-const FALLBACK_TIP = 971_325; // mainnet tip on 2026-10-13 (mempool.space)
+const FALLBACK_TIP = 980_582; // mainnet tip on 2026-12-17 (mempool.space)
 const BLOCK_SECS = Number(process.env.MOCK_BLOCK_SECS ?? 60);
 
 // Deterministic randomness so every run (and every screenshot) looks the same.
@@ -154,9 +154,9 @@ const started = Date.now();
 const NODE_UP_SECS = 12 * 86400 + 7 * 3600 + 41 * 60; // node has been up ~12 days
 const UI_UP_SECS = 3 * 86400 + 2 * 3600 + 18 * 60;
 
-// Tip heights as read from mempool.space on 2026-10-13 (the same figures as `knownHeight` in
+// Tip heights as read from mempool.space on 2026-12-17 (the same figures as `knownHeight` in
 // `src/lib/networks.ts`); mainnet's is read again at start. Regtest is invented.
-const TIPS = { mainnet: FALLBACK_TIP, testnet4: 156_470, testnet: 5_158_765, signet: 326_255, regtest: 150 };
+const TIPS = { mainnet: FALLBACK_TIP, testnet4: 166_928, testnet: 5_417_378, signet: 335_636, regtest: 150 };
 
 const state = {
   scenario: process.env.MOCK_SCENARIO || "synced",

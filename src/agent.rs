@@ -353,15 +353,35 @@ pub fn build_args(cfg: &AgentConfig, net: &Network) -> Vec<String> {
 /// Environment the node gets on top of the console's own: `(name, Some(value))` sets, `(name, None)` unsets.
 /// `BLVM_SCHNORR_PER_SIG=1` is on unless the settings say otherwise: the default collector mode skips
 /// Taproot signature checks, per-signature mode is upstream's own complete path.
+/// Names the HTTP settings route rejects are dropped here too, so `desired.json` cannot put them back.
 pub fn child_env(cfg: &AgentConfig) -> Vec<(String, Option<String>)> {
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     map.insert("BLVM_SCHNORR_PER_SIG".into(), "1".into());
     for (k, v) in &cfg.child_env {
+        if !env_name_allowed(k) {
+            tracing::warn!("node environment: {k} is not applied");
+            continue;
+        }
         map.insert(k.clone(), v.clone());
     }
     map.into_iter()
         .map(|(k, v)| if v.is_empty() { (k, None) } else { (k, Some(v)) })
         .collect()
+}
+
+/// Names that may be set on the node. Loader and allocator controls are refused. The HTTP settings
+/// route and [`child_env`] both use this.
+pub fn env_name_allowed(k: &str) -> bool {
+    !k.is_empty()
+        && k.len() <= 64
+        && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !k.as_bytes()[0].is_ascii_digit()
+        && !k.starts_with("LD_")
+        && !k.starts_with("DYLD_")
+        && !k.starts_with("MALLOC_")
+        && k != "PATH"
+        && k != "GLIBC_TUNABLES"
+        && k != "_RJEM_MALLOC_CONF"
 }
 
 /// `blvm 0.1.0` -> `0.1.0`. Reads only the name/version line: the `Git:` line comes from running
@@ -1648,6 +1668,7 @@ impl Inner {
             self.write_meta(n);
         }
         tracing::info!(pid, "node agent: SIGTERM (graceful)");
+        let born = crate::procinfo::start_ticks(pid);
         send_signal(pid, SIGTERM);
         let this = Arc::clone(self);
         let wait = self.stop_wait();
@@ -1659,6 +1680,16 @@ impl Inner {
                     return;
                 }
                 st.kill_note = Some(format!("The node did not exit within {} seconds and was killed.", wait.as_secs()));
+            }
+            if let Some(born) = born {
+                match crate::procinfo::start_ticks(pid) {
+                    Some(now) if now == born => {}
+                    Some(_) => {
+                        tracing::warn!(pid, "node agent: pid was reused, not sending SIGKILL");
+                        return;
+                    }
+                    None => return,
+                }
             }
             tracing::warn!(pid, "node agent: SIGKILL after SIGTERM did not finish");
             kill_hard(pid);

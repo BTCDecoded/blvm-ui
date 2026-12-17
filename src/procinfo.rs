@@ -59,6 +59,20 @@ pub fn cwd(pid: u32) -> Option<PathBuf> {
         .find(|p| p.is_dir())
 }
 
+/// Clock ticks since boot when `pid` started, from `/proc` on Linux. `None` when the process is gone
+/// or the platform has no `/proc` stat. A reused pid has a different value.
+pub fn start_ticks(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        return linux::start_ticks(pid);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Parent process id.
 pub fn ppid(pid: u32) -> Option<u32> {
     #[cfg(target_os = "linux")]
@@ -185,6 +199,14 @@ mod linux {
 
     pub fn cwd(pid: u32) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok().filter(|p| p.is_dir())
+    }
+
+    /// `starttime` from `/proc/<pid>/stat` (clock ticks since boot). A reused pid has a different value.
+    pub fn start_ticks(pid: u32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        // Field 22 of the whole line. After `pid (comm)`, that is whitespace field 20 (0-based 19).
+        rest.split_whitespace().nth(19)?.parse().ok()
     }
 }
 

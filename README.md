@@ -144,9 +144,9 @@ What you see depends on the mode.
   disk, where the new one will continue from, and how much disk is free, then stops the node cleanly, **keeps the data
   of the network you leave**, and starts the other. Switching back picks up where it stopped. A switch is refused when
   less than 5 GB is free.
-* **Validation.** The assume-valid setting of the current network (same three choices and slider as the wizard; the
-  wizard step and this card both open the choices with one plain sentence: every block is still downloaded and processed
-  from the first one, the setting only skips re-checking signatures below the height). *Save*
+* **Validation.** The assume-valid setting of the current network (same three choices and slider as the wizard).
+  Every block is still downloaded and its scripts and signatures are checked. The height is recorded for the node.
+  On the node this console starts, that height does not skip those checks. *Save*
   stores it and shows the options the node will start with. The node reads the setting at start, so while it runs the
   card says *Applies at the next start* and offers *Restart now* (it asks first).
 * **Blocks to keep.** Block pruning for the current network (the same two choices, slider and number box as the wizard).
@@ -483,7 +483,7 @@ All settings are environment variables. Runtime ones, for the console:
 | `BLVM_UI_NODE_HOST` | with `BLVM_UI_AGENT=external`: host name of the agent's container; the console polls `<host>:<network's RPC port>` | `btc-commons-node-view_agent_1` |
 | `BLVM_UI_NODE_VERSION` | managed: release version to show for the node program (set by packages that ship a known release) | none (shown as "Custom build") |
 | `BLVM_UI_UPDATES` | in-app node installs and updates: `1` (on), `0` (off), `store` (done by the app store instead). Wins over `console.json`. The first install is always allowed; this governs updates once a release is installed | `1` |
-| `BLVM_UI_ALLOWED_HOSTS` | comma-separated host names (no port) that may use the console besides localhost. **Once it is set, every IP address and every `*.onion` name is accepted too**, and the single token `*` accepts any `Host`. See [Security](#security) | none (loopback only) |
+| `BLVM_UI_ALLOWED_HOSTS` | comma-separated host names (no port) that may use the console besides localhost. An IP address or a `.onion` name is allowed only when it is listed. The token `*` accepts any `Host`. See [Security](#security) | none (loopback only) |
 | `BLVM_UI_SETUP` | `skip` hides the first-run setup | unset |
 | `BLVM_UI_PLATFORM` | testing only: pretend to be `linux-x86_64`, `linux-aarch64` or `unsupported` when choosing the release file | detected |
 | `BLVM_UI_PAGE_SIZE` | testing only: pretend the memory page size is this many bytes (a power of two, for example `16384`), to see the [page-size warning](#the-new-program-does-not-run-on-this-computer-jemalloc-unsupported-system-page-size) on a machine with 4 KB pages. Only matters for the `linux-aarch64` release | read from the system |
@@ -511,14 +511,12 @@ node program all skip it. **Run setup again** and **Use a managed node** in Sett
 
 ### Assume-valid
 
-During the initial sync, blocks below the assume-valid height are accepted without re-checking their scripts and
-signatures; every block above it is fully verified. This makes the first sync much faster. What the node skips below the
-height is precisely this: script and signature checks and, because the initial sync runs on the node's parallel path,
-also the per-transaction structure checks, the sigop count and the witness-commitment check. Blocks that arrive at the
-tip and reorgs are always fully verified. The one exception is the node's `BLVM_IBD_FOLLOW_TIP=1` mode (the console never
-sets it; *Child environment* could), which keeps a node near the tip on the initial-sync path, so blocks below the height
-stay unchecked there. The setting is a trust decision: the node does not compare the height with the chain's work.
-Only use a height you trust.
+The wizard records an assume-valid height for the node. The node skips script checks below that height only when
+a block hash is set for that height, the block at the height matches it, chainwork is high enough, and the height
+is buried by two weeks of work. The connect path this console starts passes that burial flag as false, so script
+and signature checks still run for the default height and for a custom height. *Verify everything* passes
+`--noassumevalid`. A custom height passes `--assumevalid <height>`. The choice is stored and applied at the next
+start. It does not, on this node, skip script checks. Only use a height you trust.
 
 `console.json` keys (managed mode):
 
@@ -650,8 +648,7 @@ do not expose it to a network you do not trust.
 Every request that changes something (`POST`/`PUT`) must have `Content-Type: application/json`, a `Host` that is
 localhost (or listed in `BLVM_UI_ALLOWED_HOSTS`), and, when the browser sends one, an `Origin` on such a host. Every
 other route (see the [API](#api) table) also needs the header `X-BLVM-UI: 1` (`X-Commons-UI: 1` works too); the page
-sends it on every post. For `/api/node`, `/api/connect` and `/api/rpc` the header is not enforced yet: set `REQUIRE_UI_HEADER_ON_LEGACY_ROUTES` to
-`true` in `src/http.rs` (one line) once the page that sends it is what you serve. If you reach the console over a LAN
+sends it on every post, including `/api/node`, `/api/connect` and `/api/rpc`. If you reach the console over a LAN
 address or a name, add that name to `BLVM_UI_ALLOWED_HOSTS` or the post is refused.
 
 **LAN, Umbrel and Tor.** Every `/api/*` request, reads included (`/api/status` too), is answered `403` unless its `Host` is
@@ -666,11 +663,8 @@ environment:
   BLVM_UI_ALLOWED_HOSTS: umbrel.local,btc-commons-blvm-ui_web_1   # every name the browser or the proxy uses, no port
 ```
 
-Without it the page loads but power, connect and the status itself are refused. Behind a gateway that passes the
-browser's own `Host` through (Umbrel does), people reach the app by name, by LAN address (`192.168.1.5:3849`) or over Tor
-(`*.onion`): once `BLVM_UI_ALLOWED_HOSTS` lists at least one name, every IP-address `Host` and every `*.onion` `Host` is
-accepted too (the same goes for `Origin`), and the token `*` accepts any `Host`. With the variable unset only loopback
-works, as before.
+Without it the page loads but power, connect and the status itself are refused. List every name, IP address, or
+`.onion` name people type. The token `*` accepts any `Host`. With the variable unset only loopback works.
 
 An `/api/*` path the console does not have answers `404` with a JSON body (never the page), and a request body larger
 than 64 KiB is `413`; the cards for features a smaller host lacks (updates, modules) say "not available".
@@ -753,7 +747,7 @@ reported moves to `blvm_version_seen` (`{version, at}`). In managed mode the ver
 Each network lives in its own folder, so switching never deletes anything. In **Settings, Network**, pick another
 network on the carousel: the console asks first and shows what it knows (how much the current network keeps on disk,
 the block it will continue from, whether the new one already has data, free disk, and a warning where it applies, for
-example that Testnet4 checks every block in full). On Confirm:
+example that Testnet4 starts with `--noassumevalid`). On Confirm:
 
 1. **Stopping**: the current node gets a graceful stop (SIGTERM, up to 200 s, the same as the Stop button) and its
    data stays where it is. A node that is already stopped skips this step.

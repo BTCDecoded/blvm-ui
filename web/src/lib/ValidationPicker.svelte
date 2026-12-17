@@ -29,8 +29,8 @@
 
 <!-- Users read "assume-valid height" as "start syncing from there": say first what it does not do. -->
 <p class="ui-lead plain" role="note">
-  Every block is still downloaded and processed from the first one; this setting only skips re-checking signatures
-  below the height, which makes that part of the first sync faster.
+  Every block is still downloaded and its scripts and signatures are checked. The height is recorded for
+  the node. On the node this console starts, that height does not skip those checks.
 </p>
 
 <div class="choices" role="group" aria-label="Validation of {net.label}">
@@ -40,11 +40,11 @@
   </button>
   <button type="button" aria-pressed={choice === "off"} class="choice {choice === 'off' ? 'is-on' : ''}" onclick={() => pick("off")}>
     <span class="choice-name">Verify everything</span>
-    <span class="choice-text">Slowest and most careful. Checks every script and signature since the first block.</span>
+    <span class="choice-text">Passes --noassumevalid. Script checks run for the other choices as well.</span>
   </button>
   <button type="button" aria-pressed={choice === "custom"} class="choice {choice === 'custom' ? 'is-on' : ''}" onclick={() => pick("custom")}>
     <span class="choice-name">Custom height</span>
-    <span class="choice-text">Choose the height below which scripts and signatures are not re-checked.</span>
+    <span class="choice-text">Records a height for the node. Script checks still run.</span>
   </button>
 </div>
 

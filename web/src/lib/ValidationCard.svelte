@@ -121,9 +121,8 @@
     <p class="ui-lead">No network has been chosen yet. Run setup to pick one.</p>
   {:else}
     <p class="ui-lead">
-      During the first sync, blocks below the assume-valid height are accepted without re-checking their scripts and
-      signatures; every block above it is fully verified. This makes the first sync much faster. Only use a height you
-      trust. Setting for
+      The node can record an assume-valid height. On the node this console starts, script and signature checks
+      still run for every block. Only use a height you trust. Setting for
       <strong class="text-cream">{net.label}</strong>.
     </p>
     {#if !loaded}

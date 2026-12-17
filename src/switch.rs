@@ -248,7 +248,7 @@ pub async fn preview(state: &Shared, to_id: &str) -> (u16, Value) {
         && to.id != "regtest"
     {
         warnings.push(format!(
-            "{} checks every block in full (assume-valid is off), so it syncs more slowly.",
+            "{} starts with --noassumevalid.",
             to.label
         ));
     }
@@ -287,6 +287,9 @@ pub async fn begin(state: &Shared, to_id: &str) -> (u16, Value) {
     let mut g = state.write().await;
     if !g.console.is_managed() {
         return err(404, "This console is not managing a node.");
+    }
+    if g.console.file_unreadable {
+        return err(500, "console.json could not be read, so it was left unchanged. Fix the file or remove it, then restart the console.");
     }
     let Some(agent) = g.console.agent.clone() else {
         return err(404, "This console is not managing a node.");
@@ -732,14 +735,14 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         let (_, v) = preview(&f.state, "signet").await;
         assert_eq!(v["warnings"], json!([]), "signet has its own height; the global \"off\" is not its setting: {v}");
         let (_, v) = preview(&f.state, "mainnet").await;
-        assert!(v["warnings"][0].as_str().unwrap().contains("Mainnet checks every block in full"), "no entry: the global value applies: {v}");
+        assert!(v["warnings"][0].as_str().unwrap().contains("Mainnet starts with --noassumevalid"), "no entry: the global value applies: {v}");
         {
             let mut g = f.state.write().await;
             g.console.settings.assume_valid = None;
             g.console.settings.assume_valid_by_network.insert("signet".into(), "off".into());
         }
         let (_, v) = preview(&f.state, "signet").await;
-        assert!(v["warnings"][0].as_str().unwrap().contains("Signet checks every block in full"), "{v}");
+        assert!(v["warnings"][0].as_str().unwrap().contains("Signet starts with --noassumevalid"), "{v}");
         {
             let mut g = f.state.write().await;
             g.console.settings.assume_valid_by_network.clear();
@@ -749,7 +752,7 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
 
         // Testnet4 says it validates everything; mainnet carries the design's estimate.
         let (_, v) = preview(&f.state, "testnet4").await;
-        assert!(v["warnings"][0].as_str().unwrap().contains("checks every block in full"), "{v}");
+        assert!(v["warnings"][0].as_str().unwrap().contains("starts with --noassumevalid"), "{v}");
         let (_, v) = preview(&f.state, "mainnet").await;
         assert_eq!(v["estimate_bytes"], 800_000_000_000u64);
 

@@ -15,9 +15,9 @@ pub struct Network {
     pub label: &'static str,
     pub rpc_port: u16,
     pub p2p_port: u16,
-    /// The node's own default for this network skips script checks for old blocks. Testnet4 and
-    /// regtest default to full validation inside the node, but the console states it anyway
-    /// (`--noassumevalid`), so a node started here never depends on a default that can change.
+    /// The node's own default for this network is full validation (`--noassumevalid`). Testnet4 and
+    /// regtest use that. Other networks record the node's built-in height. Script checks still run
+    /// on the connect path this console starts.
     pub full_validation: bool,
     /// Rough disk use of a full sync, when the design has a figure (`None`: not measured yet). Only
     /// used to warn before a switch; nothing is ever refused because of it except a nearly full disk.
@@ -34,8 +34,9 @@ pub const ALL: [Network; 5] = [
     Network { id: "regtest", cli: "regtest", chain: "regtest", label: "Regtest", rpc_port: 18443, p2p_port: 18444, full_validation: true, estimate_bytes: Some(GB) },
 ];
 
-/// The node's built-in assume-valid height for `net`: blocks below it skip signature checks when the node
-/// is started without `--assumevalid` / `--noassumevalid`. Mirrors
+/// The node's built-in assume-valid height for `net`. The console shows this number. Passing it as
+/// `--assumevalid` does not by itself skip script checks: the connect path also requires a matching
+/// hash and a two-week burial, and this console's node passes the burial flag as false. Mirrors
 /// `blvm-node/src/config/mod.rs::default_assume_valid_height_for_network`; the test
 /// `assume_valid_defaults_match_the_node_source` compares the two when the node source sits next to this
 /// crate, so the table cannot drift silently. Shown by the wizard and the Validation card.

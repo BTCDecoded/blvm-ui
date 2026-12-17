@@ -51,7 +51,7 @@ export function knownMax(net: NetworkInfo, snap: Snapshot, def: AssumeValidDefau
 /** One line for the "Node default" choice. */
 export function defaultText(net: NetworkInfo, def: AssumeValidDefault | undefined): string {
   if (def?.forced_off) return `On ${net.label} the console verifies every block (full validation).`;
-  if (def && def.height > 0) return `${net.label}: blocks below ${fmt(def.height)} are assumed valid.`;
+  if (def && def.height > 0) return `${net.label}: records ${fmt(def.height)}. Script checks still run.`;
   return `The node's own choice for ${net.label}.`;
 }
 
