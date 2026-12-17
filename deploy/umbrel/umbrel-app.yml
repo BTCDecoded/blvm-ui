@@ -1,11 +1,12 @@
 manifestVersion: 1
 id: btc-commons-node-view
 category: bitcoin
-name: Commons Node View
+name: Commons Node
 version: "0.2.4"
-tagline: Web console and managed Bitcoin Commons (BLVM) node
+tagline: Web console and managed Bitcoin Commons node (BLVM and compatible nodes)
 description: >-
-  Commons Node View downloads, runs, and monitors a Bitcoin Commons (BLVM) node
+  Commons Node downloads, runs, and monitors a Bitcoin Commons node (BLVM, its
+  forks, and other nodes following the Bitcoin Commons spec or governance model)
   with sync progress, mempool & fee telemetry, block inspection, peer globe,
   pruning, privacy/Tor settings, and optional mining modules.
 developer: Bitcoin Commons

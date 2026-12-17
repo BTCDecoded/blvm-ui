@@ -436,14 +436,14 @@
         <h3 class="step-title" tabindex="-1">{rerun ? "Run setup again" : "Welcome"}</h3>
         {#if external}
           <p class="ui-lead max-w-2xl">
-            Commons Node View runs a Bitcoin node on your Umbrel and shows what it is doing. Setup takes a minute. You
-            can change everything later in Settings, and running setup again never deletes data.
+            Commons Node runs a Bitcoin Commons node on your Umbrel and shows what it is doing. Setup takes a minute.
+            You can change everything later in Settings, and running setup again never deletes data.
           </p>
         {:else}
           <p class="ui-lead max-w-2xl">
-            Commons Node View shows what your Bitcoin node is doing. It can also run a node for you, or watch one you
-            already run. Setup takes a minute and you can change everything later in Settings. Running it again never
-            deletes any data.
+            Commons Node is the operator console for Bitcoin Commons nodes (BLVM, its forks, and compatible Bitcoin
+            nodes). It can run a node for you or watch one you already run. Setup takes a minute and you can change
+            everything later in Settings. Running it again never deletes any data.
           </p>
         {/if}
       {:else if cur === "mode"}

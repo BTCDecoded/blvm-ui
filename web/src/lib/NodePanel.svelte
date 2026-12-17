@@ -43,7 +43,7 @@
         <dd>{s.uptime}</dd>
       </div>
       <div class="flex items-center justify-between py-2.5">
-        <dt class="text-muted">BLVM</dt>
+        <dt class="text-muted">Node Version</dt>
         <dd>
           {ver.text}
           {#if ver.seen}<span class="ui-seen ml-2">{ver.seen}</span>{/if}

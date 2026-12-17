@@ -1,11 +1,16 @@
-# Commons Node View
+# Commons Node
 
 A small web console for a Bitcoin node, from [Bitcoin Commons](https://thebitcoincommons.org/). One download, one page
-in your browser. It shows you what your node is doing (sync progress, peers on a globe, new blocks, logs) and, if you
-want, it can also **download and run a node for you**. It never touches a wallet or any funds.
+in your browser. It shows you what your node is doing (sync progress, peers on a globe, new blocks, mempool, fees, logs)
+and, if you want, it can also **download and run a node for you**. It never touches a wallet or any funds.
 
-> The product is called **Commons Node View**. The repository, the Docker image and the Rust crate keep their old names:
-> `blvm-ui` (repo and image) and `blvm-ui-next` (crate and binary). The commands below use those names.
+Commons Node is built to run **BLVM**, its forks, and any other nodes that follow the Bitcoin Commons specification or
+governance model — and in standalone mode it can watch any Bitcoin node over standard JSON-RPC (BLVM, Bitcoin Node, or
+Bitcoin Knots).
+
+> The product is called **Commons Node** (formerly *Commons Node View*). The repository, the Docker image, the Rust crate,
+> and the Umbrel app id keep their technical names so existing installs upgrade cleanly: `blvm-ui` (repo and image),
+> `blvm-ui-next` (crate and binary), and `btc-commons-node-view` (Umbrel container prefix). The commands below use those names.
 
 | Home | Settings | First start |
 |---|---|---|
@@ -214,12 +219,12 @@ field.
 
 ## Umbrel
 
-Commons Node View is in the **Bitcoin Commons community app store**:
+Commons Node is in the **Bitcoin Commons community app store**:
 [`BTCDecoded/commons-umbrel-store`](https://github.com/BTCDecoded/commons-umbrel-store).
 
 1. In umbrelOS open the **App Store**, then **⋯** (top right), then **Community App Stores**.
 2. Add `https://github.com/BTCDecoded/commons-umbrel-store`.
-3. Open **Bitcoin Commons App Store** and install **Commons Node View**.
+3. Open **Bitcoin Commons App Store** and install **Commons Node**.
 
 What you get:
 
@@ -256,15 +261,21 @@ container the console runs in managed mode with `BLVM_UI_AGENT=external` (see [t
 
 The desktop console is the same program, run on your own computer, in standalone or managed mode.
 
-* **Linux (x86_64 and aarch64): standalone or managed.** A desktop bundle is a folder with the `blvm-ui-next` program,
-  the built page (`web/`), and a `blvm-bundle.toml` marker. In managed mode the console downloads the node on first
-  setup (or uses a `blvm` program that sits next to it). The node needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13).
-  Downloadable bundles from GitHub releases are planned; until one is published, build it from source (below).
-* **macOS: standalone only, for now.** There is no macOS build of the node to download yet, so the console cannot
-  install one there. Run your own node and point the console at it. (If you built a node yourself you can still use
-  managed mode with `BLVM_UI_NODE_BIN=/path/to/blvm`; the installer and updates stay off.)
-* **Windows:** the page and the console work and can watch a node. Starting, stopping and adopting a node from the
-  console is built for Unix only (the Windows build has no signal handling for it), so it does not work there.
+* **Linux (x86_64 and aarch64): standalone or managed.** Download a ready-to-run archive
+  (`blvm-ui-vX.Y.Z-linux-x86_64.tar.gz` or `blvm-ui-vX.Y.Z-linux-aarch64.tar.gz`), a standalone binary, or a native
+  Linux package (`.deb`, `.rpm`, or Arch `.pkg.tar.gz`) from
+  [GitHub Releases](https://github.com/BTCDecoded/blvm-ui/releases) and verify it against `checksums.sha256`.
+  A desktop bundle contains `blvm-ui-next`, the built page (`web/`), and `geo/zone.tab`; in managed mode the console
+  downloads the official node release on first setup (or uses a `blvm` binary next to it with `blvm-bundle.toml`). The
+  official node binary needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13).
+* **macOS: standalone only, for now.** Prebuilt macOS release archives are not built in CI yet (build from source
+  below). There is no official macOS node binary to download yet, so run your own node and point the console at it. (If
+  you built a node yourself you can still use managed mode with `BLVM_UI_NODE_BIN=/path/to/blvm`; the installer and
+  updates stay off.)
+* **Windows (x86_64):** download `blvm-ui-vX.Y.Z-windows-x86_64.zip` (or `blvm-ui-next-X.Y.Z-windows-x86_64.exe`) from
+  [GitHub Releases](https://github.com/BTCDecoded/blvm-ui/releases) and verify it against `checksums.sha256`. The page
+  and the console work and can watch a node over JSON-RPC. Starting, stopping and adopting a node from the console is
+  built for Unix only (the Windows build has no signal handling for it), so managed process control does not work there.
 
 To run it in managed mode with your own data folder:
 

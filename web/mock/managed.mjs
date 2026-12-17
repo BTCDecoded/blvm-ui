@@ -248,7 +248,7 @@ export function createManaged(chain) {
   const canInstallNow = () => mg.platformSupported && (mg.channel === "self" || !mg.nodeVersion);
   function installReason() {
     if (!mg.platformSupported) return "No official node program is published for this computer yet.";
-    if (mg.channel === "store") return "Updates come from the Umbrel App Store. Open the store to update Commons Node View.";
+    if (mg.channel === "store") return "Updates come from the Umbrel App Store. Open the store to update Commons Node.";
     if (mg.channel === "off") return "Updates are turned off for this console (BLVM_UI_UPDATES=0).";
     return null;
   }

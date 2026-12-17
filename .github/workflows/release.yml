@@ -1,0 +1,219 @@
+name: Release
+
+# Builds multi-arch Linux (x86_64, aarch64) and Windows (x86_64) artifacts,
+# native Linux packages (.deb, .rpm, Arch .pkg.tar.gz), and SHA-256 checksums,
+# then attaches them to the GitHub release for tag v*.
+# macOS runners are intentionally omitted for now.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and upload (defaults to current ref)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  web:
+    name: Build web frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check and build Svelte bundle
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x86_64 + aarch64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - name: Install aarch64 cross-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Build x86_64-unknown-linux-gnu
+        env:
+          RUSTFLAGS: "-C debuginfo=0"
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-gnu --bin blvm-ui-next
+          ./target/x86_64-unknown-linux-gnu/release/blvm-ui-next --version
+
+      - name: Build aarch64-unknown-linux-gnu
+        env:
+          RUSTFLAGS: "-C debuginfo=0"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked --target aarch64-unknown-linux-gnu --bin blvm-ui-next
+          file ./target/aarch64-unknown-linux-gnu/release/blvm-ui-next
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-x86_64
+          path: target/x86_64-unknown-linux-gnu/release/blvm-ui-next
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-aarch64
+          path: target/aarch64-unknown-linux-gnu/release/blvm-ui-next
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Test and build x86_64-pc-windows-msvc
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C debuginfo=0"
+        run: |
+          cargo test --locked --lib
+          cargo build --release --locked --target x86_64-pc-windows-msvc --bin blvm-ui-next
+          .\target\x86_64-pc-windows-msvc\release\blvm-ui-next.exe --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-windows-x86_64
+          path: target/x86_64-pc-windows-msvc/release/blvm-ui-next.exe
+          if-no-files-found: error
+
+  package-and-release:
+    name: Package and publish release assets
+    needs: [web, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: staged/web-dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-x86_64
+          path: staged/linux-x86_64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-aarch64
+          path: staged/linux-aarch64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-windows-x86_64
+          path: staged/windows-x86_64
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm zip
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "${TAG}" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Packaging release ${TAG} (${VERSION})"
+
+      - name: Package release artifacts and checksums
+        env:
+          WEB_DIST: staged/web-dist
+          BIN_LINUX_X86_64: staged/linux-x86_64/blvm-ui-next
+          BIN_LINUX_AARCH64: staged/linux-aarch64/blvm-ui-next
+          BIN_WINDOWS_X86_64: staged/windows-x86_64/blvm-ui-next.exe
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REQUIRE_RPM: "1"
+        run: |
+          chmod +x scripts/package-release.sh staged/linux-x86_64/blvm-ui-next staged/linux-aarch64/blvm-ui-next
+          scripts/package-release.sh "${{ steps.tag.outputs.tag }}" dist-release
+
+      - name: Verify required artifacts exist
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VER: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          for f in \
+            "dist-release/blvm-ui-next-${VER}-linux-x86_64" \
+            "dist-release/blvm-ui-next-${VER}-linux-aarch64" \
+            "dist-release/blvm-ui-next-${VER}-windows-x86_64.exe" \
+            "dist-release/blvm-ui-${TAG}-linux-x86_64.tar.gz" \
+            "dist-release/blvm-ui-${TAG}-linux-aarch64.tar.gz" \
+            "dist-release/blvm-ui-${TAG}-windows-x86_64.zip" \
+            "dist-release/blvm-ui_${VER}_amd64.deb" \
+            "dist-release/blvm-ui_${VER}_arm64.deb" \
+            "dist-release/blvm-ui-${VER}-1.x86_64.rpm" \
+            "dist-release/blvm-ui-${VER}-1.aarch64.rpm" \
+            "dist-release/blvm-ui-${VER}-x86_64.pkg.tar.gz" \
+            "dist-release/blvm-ui-${VER}-aarch64.pkg.tar.gz" \
+            "dist-release/SHA256SUMS-blvm-ui-linux-x86_64" \
+            "dist-release/SHA256SUMS-blvm-ui-linux-aarch64" \
+            "dist-release/SHA256SUMS-blvm-ui-windows-x86_64" \
+            "dist-release/SHA256SUMS-linux-packages.txt" \
+            "dist-release/blvm-ui-${TAG}-build-config.json" \
+            "dist-release/checksums.sha256"
+          do
+            if [ ! -s "$f" ]; then
+              echo "ERROR: missing or empty release artifact: $f" >&2
+              exit 1
+            fi
+          done
+          (cd dist-release && sha256sum -c checksums.sha256)
+
+      - name: Upload assets to GitHub Release
+        if: startsWith(steps.tag.outputs.tag, 'v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VER: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist-release/* --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${TAG}" dist-release/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Commons Node ${VER}" \
+              --generate-notes
+          fi

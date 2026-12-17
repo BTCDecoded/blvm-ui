@@ -1,8 +1,9 @@
 id: blvm-ui
-title: Commons Node View
+title: Commons Node
 version: 0.2.4
 release-notes: >-
-  Optional console authentication, live modules & mining views, mempool and fee
+  Renamed to Commons Node; release bundles and Linux packages with checksums;
+  optional console authentication, live modules & mining views, mempool and fee
   estimates, block inspector, privacy/P2P settings, log filtering, and diagnostics export.
 license: MIT
 wrapper-repo: https://github.com/BTCDecoded/blvm-ui
@@ -11,9 +12,10 @@ support-site: https://github.com/BTCDecoded/blvm-ui/issues
 marketing-site: https://thebitcoincommons.org/
 build: ["docker"]
 description:
-  short: Web console and managed Bitcoin Commons (BLVM) full node
+  short: Web console and managed Bitcoin Commons full node
   long: >-
-    Commons Node View runs and monitors a Bitcoin Commons (BLVM) node with live
+    Commons Node runs and monitors a Bitcoin Commons node (BLVM, its forks, and
+    other nodes following the Bitcoin Commons spec or governance model) with live
     sync progress, peer globe, mempool & fee estimates, block inspection,
     pruning, Tor/P2P settings, logs, and optional modules.
 assets:
@@ -29,7 +31,7 @@ main:
 health-checks:
   main:
     name: Console HTTP
-    success-message: Commons Node View is ready
+    success-message: Commons Node is ready
     type: script
 config: ~
 properties: ~
@@ -38,8 +40,8 @@ volumes:
     type: data
 interfaces:
   main:
-    name: Commons Node View
-    description: Web console for your BLVM Bitcoin node
+    name: Commons Node
+    description: Web console for your Bitcoin Commons node
     tor-config:
       port-mapping:
         80: "3849"

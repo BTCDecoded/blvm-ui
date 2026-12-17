@@ -58,7 +58,7 @@ impl Default for Source {
 }
 
 impl Source {
-    /// Release source for Commons Node View (`blvm-ui`) self-update checks.
+    /// Release source for Commons Node (`blvm-ui`) self-update checks.
     pub fn console_github() -> Self {
         Self {
             api_url: CONSOLE_GITHUB_API.into(),

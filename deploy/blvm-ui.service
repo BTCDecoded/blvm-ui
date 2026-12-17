@@ -1,9 +1,9 @@
-# Hardened systemd unit for Commons Node View on Linux servers and desktops.
+# Hardened systemd unit for Commons Node on Linux servers and desktops.
 # Install to /etc/systemd/system/blvm-ui.service, create /etc/blvm-ui.env (mode 0600),
 # then run: sudo systemctl daemon-reload && sudo systemctl enable --now blvm-ui.service
 
 [Unit]
-Description=Commons Node View (BLVM web console)
+Description=Commons Node (Bitcoin Commons node console)
 After=network-online.target
 Wants=network-online.target
 

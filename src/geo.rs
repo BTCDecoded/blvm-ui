@@ -56,8 +56,11 @@ fn db_path() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             dirs.push(dir.join("geo"));
+            dirs.push(dir.join("../share/blvm-ui/geo"));
         }
     }
+    #[cfg(unix)]
+    dirs.push(PathBuf::from("/usr/share/blvm-ui/geo"));
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("geo"));
     dirs.iter()
         .flat_map(|d| DB_FILES.iter().map(move |f| d.join(f)))
