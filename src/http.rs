@@ -1,3 +1,4 @@
+use crate::auth::{self, AuthConfig};
 use crate::installer;
 use crate::managed;
 use crate::node_ctl::{self, PowerPhase};
@@ -208,22 +209,33 @@ pub async fn serve(addr: SocketAddr, state: Shared) -> anyhow::Result<()> {
 }
 
 pub async fn serve_listener(listener: TcpListener, state: Shared) -> anyhow::Result<()> {
+    serve_listener_with_auth(listener, state, Arc::new(auth::process_auth().clone())).await
+}
+
+pub async fn serve_listener_with_auth(
+    listener: TcpListener,
+    state: Shared,
+    auth_cfg: Arc<AuthConfig>,
+) -> anyhow::Result<()> {
     let dist = dist_dir();
     tracing::info!(
-        "blvm-ui-next listening on http://{} (web dir {})",
+        "blvm-ui-next listening on http://{} (web dir {}, auth {})",
         listener.local_addr()?,
-        dist.display()
+        dist.display(),
+        if auth_cfg.enabled() { "on" } else { "off" }
     );
     loop {
         let (stream, _) = listener.accept().await?;
         let io = TokioIo::new(stream);
         let state = Arc::clone(&state);
         let dist = dist.clone();
+        let auth_cfg = Arc::clone(&auth_cfg);
         tokio::spawn(async move {
             let svc = service_fn(move |req| {
                 let state = Arc::clone(&state);
                 let dist = dist.clone();
-                async move { handle(req, state, &dist).await }
+                let auth_cfg = Arc::clone(&auth_cfg);
+                async move { handle(req, state, &dist, &auth_cfg).await }
             });
             if let Err(e) = http1::Builder::new().serve_connection(io, svc).await {
                 tracing::debug!("http conn: {e}");
@@ -236,6 +248,7 @@ async fn handle(
     req: Request<Incoming>,
     state: Shared,
     dist: &Path,
+    auth_cfg: &AuthConfig,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
@@ -243,6 +256,52 @@ async fn handle(
         return Ok(resp);
     }
     let query = req.uri().query().map(str::to_string);
+    let now = auth::unix_now();
+    let is_https = auth::request_is_https(req.headers());
+
+    // Public endpoints that do not require a console login.
+    match (&method, path.as_str()) {
+        (&Method::GET, "/api/health") => {
+            return Ok(json_ok(&serde_json::json!({ "ok": true })));
+        }
+        (&Method::GET, "/api/auth/status") => {
+            return Ok(json_ok(&serde_json::json!({
+                "required": auth_cfg.enabled(),
+                "authenticated": auth_cfg.is_authorized(req.headers(), now),
+            })));
+        }
+        (&Method::POST, "/api/auth/login") => {
+            let body = match read_json(req).await {
+                Ok(v) => v,
+                Err(r) => return Ok(r),
+            };
+            if !auth_cfg.enabled() {
+                return Ok(json_ok(&serde_json::json!({ "ok": true, "authenticated": true })));
+            }
+            let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+            if !auth_cfg.verify_password(password) {
+                return Ok(error_json(StatusCode::UNAUTHORIZED, "Incorrect password."));
+            }
+            let mut r = json_ok(&serde_json::json!({ "ok": true, "authenticated": true }));
+            if let Ok(hv) = hyper::header::HeaderValue::from_str(&auth_cfg.set_cookie_header(now, is_https)) {
+                r.headers_mut().insert(hyper::header::SET_COOKIE, hv);
+            }
+            return Ok(r);
+        }
+        (&Method::POST, "/api/auth/logout") => {
+            let mut r = json_ok(&serde_json::json!({ "ok": true, "authenticated": false }));
+            if let Ok(hv) = hyper::header::HeaderValue::from_str(&AuthConfig::clear_cookie_header(is_https)) {
+                r.headers_mut().insert(hyper::header::SET_COOKIE, hv);
+            }
+            return Ok(r);
+        }
+        _ => {}
+    }
+
+    if path.starts_with("/api/") && !auth_cfg.is_authorized(req.headers(), now) {
+        return Ok(error_json(StatusCode::UNAUTHORIZED, "Authentication required."));
+    }
+
     let managed_mode = state.read().await.console.is_managed();
     let resp = match (method, path.as_str()) {
         (Method::GET, "/api/status") => {
@@ -369,6 +428,40 @@ async fn handle(
                 }
             }
         },
+        (Method::GET, "/api/modules") => json_ok(&managed::modules_json(&state).await),
+        (Method::POST, "/api/modules/install") => module_post(req, &state, "install").await,
+        (Method::POST, "/api/modules/enable") => module_post(req, &state, "enable").await,
+        (Method::POST, "/api/modules/disable") => module_post(req, &state, "disable").await,
+        (Method::POST, "/api/modules/remove") => module_post(req, &state, "remove").await,
+        (Method::GET, "/api/mining") => json_ok(&managed::mining_json(&state).await),
+        (Method::POST, "/api/mining/reload") => match read_json(req).await {
+            Ok(body) => {
+                let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let (code, v) = managed::mining_reload(&state, name).await;
+                json_status(code, &v)
+            }
+            Err(r) => r,
+        },
+        (Method::GET, "/api/block") => {
+            let height = query_param(query.as_deref(), "height").and_then(|v| v.parse::<u64>().ok());
+            let hash = query_param(query.as_deref(), "hash");
+            let (code, v) = managed::block_json(&state, height, hash).await;
+            json_status(code, &v)
+        }
+        (Method::GET, "/api/diagnostics") => {
+            let mut r = json_ok(&managed::diagnostics_json(&state).await);
+            if query_param(query.as_deref(), "download").is_some_and(|v| v == "1" || v == "true") {
+                r.headers_mut().insert(
+                    hyper::header::CONTENT_DISPOSITION,
+                    hyper::header::HeaderValue::from_static("attachment; filename=\"blvm-ui-diagnostics.json\""),
+                );
+            }
+            r
+        }
+        (Method::GET, "/api/console/release") => {
+            let force = query_param(query.as_deref(), "force").is_some_and(|v| v == "1" || v == "true");
+            json_ok(&managed::console_release_json(&state, force).await)
+        }
         // An API path this host does not have is a JSON 404, never the page: the cards that probe for
         // newer routes (modules, releases, the network preview) tell "not here" from "here, and empty".
         (_, p) if p == "/api" || p.starts_with("/api/") => {
@@ -383,6 +476,17 @@ async fn handle(
         }
     };
     Ok(resp)
+}
+
+async fn module_post(req: Request<Incoming>, state: &Shared, action: &str) -> Response<Full<Bytes>> {
+    match read_json(req).await {
+        Ok(body) => {
+            let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let (code, v) = managed::module_action(state, action, name).await;
+            json_status(code, &v)
+        }
+        Err(r) => r,
+    }
 }
 
 /// Body `{tag?, version?, downgrade?, force?}` (`{}` or no body: the newest release).
@@ -1015,8 +1119,7 @@ mod tests {
     #[tokio::test]
     async fn review_unknown_api_get_is_a_json_404_not_the_page() {
         let s = server("rv-404", true).await;
-        // U2 added /api/network/preview; /api/modules is still a route this host does not have (U5).
-        let mut req = format!("GET /api/modules HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", s.addr);
+        let mut req = format!("GET /api/nonexistent HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", s.addr);
         let mut st = tokio::net::TcpStream::connect(s.addr).await.unwrap();
         st.write_all(req.as_bytes()).await.unwrap();
         let mut out = Vec::new();
@@ -1051,7 +1154,7 @@ mod tests {
     async fn s7_unknown_api_paths_are_json_404s_for_every_method_and_mode() {
         for managed in [false, true] {
             let s = server(if managed { "s7-m" } else { "s7-s" }, managed).await;
-            for path in ["/api/modules", "/api/node/nope", "/api/modules/install", "/api/nope", "/api/network/nope", "/api/"] {
+            for path in ["/api/nonexistent", "/api/node/nope", "/api/modules/nope", "/api/nope", "/api/network/nope", "/api/"] {
                 let (c, ct, body) = raw_get(s.addr, path).await;
                 assert_eq!(c, 404, "GET {path} managed={managed}: {body}");
                 assert!(ct.starts_with("application/json"), "GET {path}: content-type {ct}");
@@ -1061,7 +1164,7 @@ mod tests {
                 assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()));
             }
             // POST to a missing route: JSON 404 too (after the mutation guard, so with the right headers).
-            for path in ["/api/node/nope", "/api/modules/install", "/api/nope"] {
+            for path in ["/api/node/nope", "/api/modules/nope", "/api/nope"] {
                 let (c, v) = call(s.addr, "POST", path, &[JSON, UI], Some("{}")).await;
                 assert_eq!(c, 404, "POST {path}: {v}");
                 assert_eq!(v["ok"], false);
@@ -1171,6 +1274,121 @@ mod tests {
         assert!(lan_listen_warning(lan, true).is_none(), "the variable is set");
         assert!(lan_listen_warning("127.0.0.1:3849".parse().unwrap(), false).is_none());
         assert!(lan_listen_warning("[::1]:3849".parse().unwrap(), false).is_none());
+    }
+
+    #[tokio::test]
+    async fn auth_gates_api_routes_with_signed_cookie_and_bearer_while_keeping_health_open() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut live = LiveState::new("127.0.0.1:1".into());
+        live.console = Console::inert();
+        let state = Arc::new(RwLock::new(live));
+        let auth_cfg = Arc::new(AuthConfig::from_password("top-secret-pw", b"test-salt"));
+        tokio::spawn(async move {
+            let _ = serve_listener_with_auth(listener, state, auth_cfg).await;
+        });
+
+        // Health and auth status stay reachable without login.
+        let (c, v) = call(addr, "GET", "/api/health", &[], None).await;
+        assert_eq!((c, v["ok"].as_bool()), (200, Some(true)));
+        let (c, v) = call(addr, "GET", "/api/auth/status", &[], None).await;
+        assert_eq!((c, v["required"].as_bool(), v["authenticated"].as_bool()), (200, Some(true), Some(false)));
+
+        // Protected API routes return 401 before login.
+        let (c, _) = call(addr, "GET", "/api/status", &[], None).await;
+        assert_eq!(c, 401);
+        let (c, _) = call(addr, "GET", "/api/diagnostics", &[], None).await;
+        assert_eq!(c, 401);
+
+        // Wrong password is 401.
+        let (c, _) = call(addr, "POST", "/api/auth/login", &[JSON, UI], Some(r#"{"password":"nope"}"#)).await;
+        assert_eq!(c, 401);
+
+        // Correct password sets an HttpOnly SameSite=Strict cookie that unlocks /api/status.
+        let login_req = format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nX-BLVM-UI: 1\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{{\"password\":\"top-secret-pw\"}}"
+        );
+        let mut st = tokio::net::TcpStream::connect(addr).await.unwrap();
+        st.write_all(login_req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        st.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        let set_cookie = text
+            .lines()
+            .find_map(|l| l.to_ascii_lowercase().starts_with("set-cookie:").then(|| l.split_once(':').unwrap().1.trim().to_string()))
+            .expect("Set-Cookie header");
+        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"), "{set_cookie}");
+        let cookie_pair = set_cookie.split(';').next().unwrap();
+
+        let (c, _) = call(addr, "GET", "/api/status", &[("Cookie", cookie_pair)], None).await;
+        assert_eq!(c, 200);
+        let (c, _) = call(addr, "GET", "/api/status", &[("Authorization", "Bearer top-secret-pw")], None).await;
+        assert_eq!(c, 200);
+    }
+
+    #[tokio::test]
+    async fn modules_diagnostics_and_p2p_settings_work_over_http() {
+        let s = server("feat-http", true).await;
+        // Disable remote GitHub fetch in test; install still registers locally.
+        std::env::set_var("BLVM_UI_MODULE_DOWNLOAD", "0");
+
+        let (c, v) = call(s.addr, "GET", "/api/modules", &[], None).await;
+        assert_eq!(c, 200, "{v}");
+        assert!(v["index"].as_array().is_some_and(|a| a.len() >= 5));
+
+        let (c, v) = call(s.addr, "POST", "/api/modules/install", &[JSON, UI], Some(r#"{"name":"blvm-stratum-v2"}"#)).await;
+        assert_eq!((c, v["ok"].as_bool()), (200, Some(true)), "{v}");
+        let (c, st) = call(s.addr, "GET", "/api/status", &[], None).await;
+        assert_eq!(c, 200);
+        assert_eq!(st["modules_pages"], serde_json::json!(["mining"]));
+
+        let (c, _) = call(s.addr, "POST", "/api/modules/disable", &[JSON, UI], Some(r#"{"name":"blvm-stratum-v2"}"#)).await;
+        assert_eq!(c, 200);
+        let (_, st) = call(s.addr, "GET", "/api/status", &[], None).await;
+        assert_eq!(st["modules_pages"], serde_json::json!([]));
+
+        let (c, _) = call(s.addr, "POST", "/api/modules/remove", &[JSON, UI], Some(r#"{"name":"blvm-stratum-v2"}"#)).await;
+        assert_eq!(c, 200);
+
+        // Privacy & P2P settings validate and persist.
+        let (c, v) = call(
+            s.addr,
+            "POST",
+            "/api/settings",
+            &[JSON, UI],
+            Some(r#"{"p2p_listen":false,"max_peers":32,"tor_proxy":"socks5h://127.0.0.1:9050","self_advertise":false,"child_env":{"MY_SECRET_TOKEN":"hunter2","RUST_LOG":"info"}}"#),
+        )
+        .await;
+        assert_eq!(c, 200, "{v}");
+        assert_eq!(v["p2p_listen"], false);
+        assert_eq!(v["max_peers"], 32);
+        assert_eq!(v["tor_proxy"], "socks5h://127.0.0.1:9050");
+        assert_eq!(v["self_advertise"], false);
+
+        // Bad proxy or out-of-range max_peers is rejected with 400.
+        let (c, _) = call(s.addr, "POST", "/api/settings", &[JSON, UI], Some(r#"{"max_peers":0}"#)).await;
+        assert_eq!(c, 400);
+        let (c, _) = call(s.addr, "POST", "/api/settings", &[JSON, UI], Some(r#"{"tor_proxy":"not a proxy"}"#)).await;
+        assert_eq!(c, 400);
+
+        // Diagnostics redacts sensitive env keys and omits rpc_pass.
+        let (c, diag) = call(s.addr, "GET", "/api/diagnostics", &[], None).await;
+        assert_eq!(c, 200);
+        assert_eq!(diag["settings"]["child_env"]["MY_SECRET_TOKEN"], "<redacted>");
+        assert_eq!(diag["settings"]["child_env"]["RUST_LOG"], "info");
+        assert!(diag["settings"].get("rpc_pass").is_none());
+
+        // Mining endpoint answers with structured status even when disconnected.
+        let (c, m) = call(s.addr, "GET", "/api/mining", &[], None).await;
+        assert_eq!(c, 200);
+        assert!(m["modules"].as_array().is_some_and(|a| !a.is_empty()));
+
+        // Block endpoint validates inputs cleanly.
+        let (c, _) = call(s.addr, "GET", "/api/block?hash=short", &[], None).await;
+        assert_eq!(c, 400);
+
+        let _ = std::fs::remove_dir_all(&s.dir);
     }
 
 }

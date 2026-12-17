@@ -2,12 +2,14 @@
   import { fmt, nodeVersion } from "./format";
   import Icon from "./Icon.svelte";
   import Light from "./Light.svelte";
-  import { chainLabel } from "./networks";
+  import { chainLabel, fmtBytes } from "./networks";
   import Ring from "./Ring.svelte";
   import { storageView } from "./pruning";
   import { ui } from "./status.svelte";
 
   const s = $derived(ui.snap);
+  const mp = $derived(s.mempool);
+  const fees = $derived(s.fees);
   const sv = $derived(storageView(s.pruning, !!s.managed));
   const health = $derived(s.health || "dead");
   const ver = $derived(nodeVersion(s));
@@ -156,26 +158,65 @@
     </article>
   </div>
 
-  <article class="panel card arrival">
-    <div class="card-head">
-      <h2><Icon name="wave" class="h-5 w-5 text-muted" /> Block Arrival</h2>
-      <span class="text-[0.8125rem] font-medium tracking-wide text-muted uppercase">Last 12 Min</span>
-    </div>
-    <div class="bars">
-      {#each arrival as v, i}
-        <div class="bar-slot">
-          {#if v > 0}<span class="bar-count">{v}</span>{/if}
-          <b
-            class="bar {i === arrival.length - 1 ? 'bg-orange' : 'bg-orange/45'}"
-            style="height:{Math.max(3, (v / maxBar) * 100)}%"
-          ></b>
-        </div>
-      {/each}
-    </div>
-    <div class="mt-3 flex justify-between text-[0.85rem] text-faint">
-      <span>12m ago</span><span>Now</span>
-    </div>
-  </article>
+  <div class="insights-bottom">
+    <article class="panel card">
+      <div class="card-head">
+        <h2><Icon name="bolt" class="h-5 w-5 text-muted" /> Mempool &amp; Fees</h2>
+        <span class="ui-chip">{mp ? `${fmt(mp.size)} tx` : "Unavailable"}</span>
+      </div>
+      {#if mp}
+        <dl class="health-list">
+          <div>
+            <dt>Transactions</dt>
+            <dd>{fmt(mp.size)}</dd>
+          </div>
+          <div>
+            <dt>Memory Usage</dt>
+            <dd>{fmtBytes(mp.usage)} / {fmtBytes(mp.max_mempool)}</dd>
+          </div>
+          <div>
+            <dt>Min Relay Fee</dt>
+            <dd>{mp.min_fee_sat_vb != null ? `${mp.min_fee_sat_vb} sat/vB` : "—"}</dd>
+          </div>
+          <div>
+            <dt>Fast (1 blk)</dt>
+            <dd>{fees?.fast_sat_vb != null ? `${fees.fast_sat_vb} sat/vB` : "—"}</dd>
+          </div>
+          <div>
+            <dt>Normal (6 blks)</dt>
+            <dd>{fees?.normal_sat_vb != null ? `${fees.normal_sat_vb} sat/vB` : "—"}</dd>
+          </div>
+          <div>
+            <dt>Economy (144 blks)</dt>
+            <dd>{fees?.economy_sat_vb != null ? `${fees.economy_sat_vb} sat/vB` : "—"}</dd>
+          </div>
+        </dl>
+      {:else}
+        <p class="ui-lead">Mempool and fee estimates appear once the connected node reports <code>getmempoolinfo</code>.</p>
+      {/if}
+    </article>
+
+    <article class="panel card arrival">
+      <div class="card-head">
+        <h2><Icon name="wave" class="h-5 w-5 text-muted" /> Block Arrival</h2>
+        <span class="text-[0.8125rem] font-medium tracking-wide text-muted uppercase">Last 12 Min</span>
+      </div>
+      <div class="bars">
+        {#each arrival as v, i}
+          <div class="bar-slot">
+            {#if v > 0}<span class="bar-count">{v}</span>{/if}
+            <b
+              class="bar {i === arrival.length - 1 ? 'bg-orange' : 'bg-orange/45'}"
+              style="height:{Math.max(3, (v / maxBar) * 100)}%"
+            ></b>
+          </div>
+        {/each}
+      </div>
+      <div class="mt-3 flex justify-between text-[0.85rem] text-faint">
+        <span>12m ago</span><span>Now</span>
+      </div>
+    </article>
+  </div>
 </section>
 
 <style>
@@ -190,9 +231,16 @@
     display: grid;
     gap: 0.75rem;
   }
+  .insights-bottom {
+    display: grid;
+    gap: 0.75rem;
+  }
   @media (min-width: 1024px) {
     .insights-top {
       grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .insights-bottom {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
     }
   }
   .card {

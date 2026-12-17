@@ -1,8 +1,12 @@
 import { friendlyErr } from "./format";
 import {
   emptySnapshot,
+  type AuthStatus,
+  type BlockInfo,
+  type ConsoleReleaseInfo,
   type ConsoleSettings,
   type LogsResponse,
+  type MiningStatus,
   type ModuleAction,
   type ModulesResponse,
   type NetworkId,
@@ -238,5 +242,27 @@ export const patchSettings = (patch: ConsoleSettings) =>
 export const runSetup = (req: SetupRequest) => postJson<SetupResponse>("/api/setup", req, wipes(req) ? WIPE_TIMEOUT_MS : 20000);
 
 export const testConnection = (req: SetupTestRequest) => postJson<SetupTestResponse>("/api/setup/test", req, 10000);
+
+export const fetchAuthStatus = () => getJson<AuthStatus>("/api/auth/status");
+export const loginConsole = (password: string) =>
+  postJson<{ ok: boolean; authenticated: boolean }>("/api/auth/login", { password });
+export const logoutConsole = () =>
+  postJson<{ ok: boolean; authenticated: boolean }>("/api/auth/logout", {});
+
+export const fetchMining = () => getJson<MiningStatus>("/api/mining");
+export const reloadMiningModule = (name: string) => postJson<OkResponse>("/api/mining/reload", { name });
+
+export const fetchBlock = (q: { height?: number; hash?: string }) => {
+  const qs =
+    q.hash !== undefined
+      ? `hash=${encodeURIComponent(q.hash)}`
+      : `height=${encodeURIComponent(String(q.height ?? 0))}`;
+  return getJson<BlockInfo>(`/api/block?${qs}`);
+};
+
+export const fetchConsoleRelease = (force = false) =>
+  getJson<ConsoleReleaseInfo>(force ? "/api/console/release?force=1" : "/api/console/release");
+
+export const diagnosticsDownloadUrl = () => "/api/diagnostics?download=1";
 
 export { emptySnapshot };

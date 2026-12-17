@@ -1,0 +1,48 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: btc-commons-node-view_web_1
+      APP_PORT: 3849
+
+  agent:
+    image: ghcr.io/btcdecoded/blvm-ui:0.2.3
+    command: ["agent", "--root", "/data"]
+    restart: on-failure
+    user: "1000:1000"
+    stop_grace_period: 220s
+    healthcheck:
+      disable: true
+    environment:
+      BLVM_UI_DATA_ROOT: /data
+      BLVM_AGENT_RPC_BIND: 0.0.0.0
+      BLVM_RPC_USER: commons
+      BLVM_RPC_PASS: ${APP_PASSWORD}
+      # Avoid colliding with Bitcoin Core's 8333 on the same Umbrel host.
+      BLVM_AGENT_P2P_PORT_MAINNET: 8335
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    ports:
+      - "8335:8335"
+
+  web:
+    image: ghcr.io/btcdecoded/blvm-ui:0.2.3
+    restart: on-failure
+    user: "1000:1000"
+    depends_on:
+      - agent
+    environment:
+      BLVM_UI_LISTEN: 0.0.0.0:3849
+      BLVM_UI_MODE: managed
+      BLVM_UI_AGENT: external
+      BLVM_UI_DATA_ROOT: /data
+      BLVM_UI_STATE_DIR: /data
+      BLVM_UI_NODE_HOST: btc-commons-node-view_agent_1
+      BLVM_UI_RPC_USER: commons
+      BLVM_UI_RPC_PASS: ${APP_PASSWORD}
+      BLVM_UI_UPDATES: store
+      # Umbrel's app_proxy terminates login and forwards the browser Host header.
+      BLVM_UI_ALLOWED_HOSTS: ${DEVICE_DOMAIN_NAME},${APP_HIDDEN_SERVICE},umbrel.local,btc-commons-node-view_web_1
+    volumes:
+      - ${APP_DATA_DIR}/data:/data

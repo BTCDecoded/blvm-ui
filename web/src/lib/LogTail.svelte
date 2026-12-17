@@ -16,8 +16,31 @@
   let err = $state("");
   let copied = $state(false);
   let follow = $state(true);
+  let query = $state("");
+  let level = $state<"all" | "error" | "warn" | "info">("all");
   let box: HTMLDivElement | undefined = $state();
   let lastSeq: number | undefined;
+
+  const filtered = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return lines.filter((l) => {
+      const t = l.text.toLowerCase();
+      if (level !== "all" && !t.includes(level)) return false;
+      if (q && !t.includes(q)) return false;
+      return true;
+    });
+  });
+
+  function downloadLogs() {
+    const content = filtered.map((l) => l.text).join("\n") + "\n";
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "blvm-node.log";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function poll() {
     try {
@@ -91,13 +114,37 @@
         </span>
       </div>
 
+      <div class="log-tools">
+        <input
+          type="search"
+          class="ui-input"
+          bind:value={query}
+          placeholder="Filter logs…"
+          aria-label="Filter log lines"
+        />
+        <div class="lvl-row" role="group" aria-label="Log level filter">
+          {#each ["all", "error", "warn", "info"] as lv}
+            <button
+              type="button"
+              class={level === lv ? "ui-btn text-xs" : "ui-btn-ghost text-xs"}
+              onclick={() => (level = lv as "all" | "error" | "warn" | "info")}
+            >
+              {lv === "all" ? "All" : lv.toUpperCase()}
+            </button>
+          {/each}
+          <button type="button" class="ui-btn-ghost text-xs" disabled={filtered.length === 0} onclick={downloadLogs}>
+            Download
+          </button>
+        </div>
+      </div>
+
       <div class="viewport">
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="log ui-code" bind:this={box} onscroll={onScroll} role="log" aria-live="off" tabindex="0" aria-label="Node log">
-          {#if lines.length === 0}
-            <span class="empty">{err || (s.managed?.process.state === "stopped" ? "The node is stopped. Nothing new will appear until it starts." : "Waiting for log lines…")}</span>
+          {#if filtered.length === 0}
+            <span class="empty">{err || (lines.length > 0 ? "No log lines match the filter." : s.managed?.process.state === "stopped" ? "The node is stopped. Nothing new will appear until it starts." : "Waiting for log lines…")}</span>
           {:else}
-            {#each lines as l (l.seq)}<div class="line">{l.text}</div>{/each}
+            {#each filtered as l (l.seq)}<div class="line">{l.text}</div>{/each}
           {/if}
         </div>
         {#if !follow}
@@ -110,7 +157,7 @@
         <code class="ui-code" title={file}>{file || "—"}</code>
         <button type="button" class="ui-btn-ghost" disabled={!file} onclick={copyPath}>{copied ? "Copied" : "Copy"}</button>
       </div>
-      <p class="ui-note mt-3">Showing the last {lines.length ? lines.length : 0} lines. The file keeps the full history.</p>
+      <p class="ui-note mt-3">Showing {filtered.length} of {lines.length} buffered lines. The file keeps the full history.</p>
     </article>
 
     <article class="panel ui-card">
@@ -143,6 +190,21 @@
   }
   .tail-card {
     min-height: 28rem;
+  }
+  .log-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    align-items: center;
+  }
+  .log-tools input {
+    flex: 1 1 12rem;
+  }
+  .lvl-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
   }
   .viewport {
     position: relative;

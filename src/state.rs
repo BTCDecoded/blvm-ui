@@ -100,6 +100,31 @@ pub struct Snapshot {
     /// Block pruning: the console's setting for the current network, what the node says, and how many blocks
     /// are stored. See [`PruningView`].
     pub pruning: PruningView,
+    /// Live mempool summary from `getmempoolinfo` (`None` while disconnected or unsupported).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mempool: Option<MempoolView>,
+    /// Live fee-rate estimates in sat/vB from `estimatesmartfee` (`None` while disconnected or unavailable).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fees: Option<FeeEstimatesView>,
+}
+
+/// Mempool telemetry from `getmempoolinfo`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MempoolView {
+    pub size: u64,
+    pub bytes: u64,
+    pub usage: u64,
+    pub max_mempool: u64,
+    pub min_fee_sat_vb: Option<f64>,
+    pub loaded: bool,
+}
+
+/// Fee estimates in sat/vB for 1, 6, and 144 blocks from `estimatesmartfee`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FeeEstimatesView {
+    pub fast_sat_vb: Option<f64>,
+    pub normal_sat_vb: Option<f64>,
+    pub economy_sat_vb: Option<f64>,
 }
 
 /// What the dashboard says about block pruning. The heights (`local_height`, `network_height`) never change
@@ -287,6 +312,8 @@ impl Snapshot {
             blvm_version_seen: None,
             bundle_available: false,
             pruning: PruningView::default(),
+            mempool: None,
+            fees: None,
         }
     }
 }
@@ -386,6 +413,8 @@ pub struct LiveState {
     pub power_lock: Arc<Mutex<()>>,
     /// Mode, persisted settings and the node agent (managed mode).
     pub console: crate::managed::Console,
+    /// Modules reported as loaded by the running node via `listmodules`.
+    pub loaded_modules: Vec<String>,
 }
 
 impl LiveState {
@@ -403,6 +432,7 @@ impl LiveState {
             launch: None,
             power_lock: Arc::new(Mutex::new(())),
             console: crate::managed::Console::inert(),
+            loaded_modules: Vec::new(),
         }
     }
 
@@ -815,11 +845,30 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
         }
     }
     // What the node says about its own pruning (the number of blocks it keeps now): in the same batch when this
-    // console manages the node, or when the last answer said it is pruned. Last in the batch.
+    // console manages the node, or when the last answer said it is pruned.
     let want_prune_info = full && (managed || prev.pruning.node_reports_pruned == Some(true));
-    if want_prune_info {
+    let prune_idx = if want_prune_info {
+        let i = calls.len();
         calls.push(rpc::RpcCall::method("getpruneinfo"));
-    }
+        Some(i)
+    } else {
+        None
+    };
+    let (mempool_idx, fee1_idx, fee6_idx, fee144_idx, modules_idx) = if full {
+        let mi = calls.len();
+        calls.push(rpc::RpcCall::method("getmempoolinfo"));
+        let f1 = calls.len();
+        calls.push(rpc::RpcCall::with_params("estimatesmartfee", serde_json::json!([1])));
+        let f6 = calls.len();
+        calls.push(rpc::RpcCall::with_params("estimatesmartfee", serde_json::json!([6])));
+        let f144 = calls.len();
+        calls.push(rpc::RpcCall::with_params("estimatesmartfee", serde_json::json!([144])));
+        let li = calls.len();
+        calls.push(rpc::RpcCall::method("listmodules"));
+        (Some(mi), Some(f1), Some(f6), Some(f144), Some(li))
+    } else {
+        (None, None, None, None, None)
+    };
     let mut answers = rpc::call_batch_calls(rpc_addr, &calls).await?;
     {
         // The node's RPC server answered something: that is all `starting -> running` needs (design B asks
@@ -899,10 +948,40 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
     // does not say otherwise, and not on every poll (see `probe_due`). Heights and sync figures never use it.
     let node_pruned = chain.get("pruned").and_then(|v| v.as_bool());
     // `getpruneinfo`: in the batch, or (a standalone console, node says "pruned") one request of its own.
-    let mut prune_info = if want_prune_info {
-        answers.get_mut(6 + probe_heights.len()).and_then(Option::take)
+    let mut prune_info = prune_idx.and_then(|i| answers.get_mut(i).and_then(Option::take));
+    let (mempool_view, fees_view, loaded_modules_now) = if full {
+        let mp = mempool_idx
+            .and_then(|i| answers.get_mut(i).and_then(Option::take))
+            .and_then(|v| parse_mempool(&v));
+        let fast = fee1_idx
+            .and_then(|i| answers.get_mut(i).and_then(Option::take))
+            .and_then(|v| parse_feerate_sat_vb(&v));
+        let normal = fee6_idx
+            .and_then(|i| answers.get_mut(i).and_then(Option::take))
+            .and_then(|v| parse_feerate_sat_vb(&v));
+        let economy = fee144_idx
+            .and_then(|i| answers.get_mut(i).and_then(Option::take))
+            .and_then(|v| parse_feerate_sat_vb(&v));
+        let fees = if fast.is_some() || normal.is_some() || economy.is_some() {
+            Some(FeeEstimatesView {
+                fast_sat_vb: fast,
+                normal_sat_vb: normal,
+                economy_sat_vb: economy,
+            })
+        } else {
+            None
+        };
+        let mods = modules_idx
+            .and_then(|i| answers.get_mut(i).and_then(Option::take))
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            });
+        (mp, fees, mods)
     } else {
-        None
+        (prev.mempool.clone(), prev.fees.clone(), None)
     };
     if full && !want_prune_info && node_pruned == Some(true) {
         if let Ok(mut a) = rpc::call_batch_calls(rpc_addr, &[rpc::RpcCall::method("getpruneinfo")]).await {
@@ -1189,7 +1268,12 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
             node_keep_blocks: node_keep,
             ..probed_pruning
         },
+        mempool: mempool_view,
+        fees: fees_view,
     };
+    if let Some(mods) = loaded_modules_now {
+        g.loaded_modules = mods;
+    }
     finish_pruning_with_node(&mut g.snapshot.pruning, prune_keep, blocks, network_height);
     stamp_power(&mut g);
     let snap = g.snapshot.clone();
@@ -1508,6 +1592,43 @@ fn json_u64_field(obj: &serde_json::Value, key: &str) -> Option<u64> {
 
 fn json_bool(obj: &serde_json::Value, key: &str) -> Option<bool> {
     obj.get(key).and_then(|v| v.as_bool())
+}
+
+fn json_f64(obj: &serde_json::Value, key: &str) -> Option<f64> {
+    obj.get(key)
+        .and_then(|v| v.as_f64())
+        .filter(|x| x.is_finite() && *x >= 0.0)
+}
+
+fn btc_per_kb_to_sat_vb(btc_per_kb: f64) -> f64 {
+    (btc_per_kb * 100_000.0 * 10.0).round() / 10.0
+}
+
+fn parse_mempool(v: &serde_json::Value) -> Option<MempoolView> {
+    if !v.is_object() {
+        return None;
+    }
+    let size = json_u64_field(v, "size")?;
+    let bytes = json_u64_field(v, "bytes").unwrap_or(0);
+    let usage = json_u64_field(v, "usage").unwrap_or(bytes);
+    let max_mempool = json_u64_field(v, "maxmempool").unwrap_or(300_000_000);
+    let min_fee_sat_vb = json_f64(v, "mempoolminfee")
+        .or_else(|| json_f64(v, "minrelaytxfee"))
+        .map(btc_per_kb_to_sat_vb);
+    let loaded = json_bool(v, "loaded").unwrap_or(true);
+    Some(MempoolView {
+        size,
+        bytes,
+        usage,
+        max_mempool,
+        min_fee_sat_vb,
+        loaded,
+    })
+}
+
+fn parse_feerate_sat_vb(v: &serde_json::Value) -> Option<f64> {
+    let rate = json_f64(v, "feerate").filter(|&r| r > 0.0)?;
+    Some(btc_per_kb_to_sat_vb(rate))
 }
 
 /// `headers` is the header tip. A short lead is the body cursor on older nodes, so it is ignored
@@ -2421,6 +2542,7 @@ mod tests {
                 rpc_auth: None,
                 p2p_port: None,
                 p2p_listen_port: None,
+                extras: crate::agent::NodeConfigExtras::default(),
             },
             crate::agent::Timings::default(),
         );

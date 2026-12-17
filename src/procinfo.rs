@@ -59,14 +59,50 @@ pub fn cwd(pid: u32) -> Option<PathBuf> {
         .find(|p| p.is_dir())
 }
 
-/// Clock ticks since boot when `pid` started, from `/proc` on Linux. `None` when the process is gone
-/// or the platform has no `/proc` stat. A reused pid has a different value.
+/// Process start identifier: clock ticks since boot from `/proc` on Linux, or hashed `lstart` from `ps` on
+/// macOS/BSD. `None` when the process is gone or cannot be inspected. A reused pid has a different value.
 pub fn start_ticks(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         return linux::start_ticks(pid);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let out = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "lstart="])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            return None;
+        }
+        // FNV-1a 64-bit hash of the exact process start timestamp string.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in s.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        return Some(h);
+    }
+    #[cfg(windows)]
+    {
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-Process -Id {pid} -ErrorAction SilentlyContinue).StartTime.ToFileTimeUtc()"),
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        return String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok();
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         None

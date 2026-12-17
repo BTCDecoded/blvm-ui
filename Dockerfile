@@ -23,13 +23,24 @@ RUN npm run build
 
 # ---- peer location database (DB-IP Country Lite, CC BY 4.0) ----------------
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS geo
+ARG GEOIP_MONTH=""
+ARG GEOIP_SHA256=""
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
-# This month's file, else last month's (a new one appears at the start of each month).
-# Without either, the console still runs; peers just have no dot on the globe.
+# Pin GEOIP_MONTH (YYYY-MM) and GEOIP_SHA256 (sha256 of the .mmdb.gz file) for reproducible builds.
+# When omitted, fetches this month's file or last month's. Without either, the console still runs.
 RUN mkdir /geo && cd /geo && \
-    for m in "$(date -u +%Y-%m)" "$(date -u -d '-1 month' +%Y-%m)"; do \
-      curl -fsSL -o db.mmdb.gz "https://download.db-ip.com/free/dbip-country-lite-$m.mmdb.gz" && \
-      gunzip db.mmdb.gz && mv db.mmdb dbip-country-lite.mmdb && break; \
+    if [ -n "$GEOIP_MONTH" ]; then \
+      MONTHS="$GEOIP_MONTH"; \
+    else \
+      MONTHS="$(date -u +%Y-%m) $(date -u -d '-1 month' +%Y-%m)"; \
+    fi; \
+    for m in $MONTHS; do \
+      if curl -fsSL -o db.mmdb.gz "https://download.db-ip.com/free/dbip-country-lite-$m.mmdb.gz"; then \
+        if [ -n "$GEOIP_SHA256" ]; then \
+          echo "$GEOIP_SHA256  db.mmdb.gz" | sha256sum -c -; \
+        fi; \
+        gunzip db.mmdb.gz && mv db.mmdb dbip-country-lite.mmdb && break; \
+      fi; \
     done; ls -la /geo
 
 # ---- Rust binary, cross-compiled for $TARGETARCH ----------------------------
@@ -89,6 +100,6 @@ EXPOSE 3849
 USER 1000:1000
 # Only the web container answers HTTP; the agent container turns this off in its compose file.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:3849/api/status >/dev/null || exit 1
+    CMD curl -fsS http://127.0.0.1:3849/api/health >/dev/null || exit 1
 ENTRYPOINT ["blvm-ui-next"]
 CMD []

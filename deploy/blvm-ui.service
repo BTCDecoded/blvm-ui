@@ -1,0 +1,34 @@
+# Hardened systemd unit for Commons Node View on Linux servers and desktops.
+# Install to /etc/systemd/system/blvm-ui.service, create /etc/blvm-ui.env (mode 0600),
+# then run: sudo systemctl daemon-reload && sudo systemctl enable --now blvm-ui.service
+
+[Unit]
+Description=Commons Node View (BLVM web console)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=blvm
+Group=blvm
+WorkingDirectory=/var/lib/blvm-ui
+Environment=BLVM_UI_LISTEN=127.0.0.1:3849
+Environment=BLVM_UI_MODE=managed
+Environment=BLVM_UI_STATE_DIR=/var/lib/blvm-ui
+Environment=BLVM_UI_DATA_ROOT=/var/lib/blvm-ui
+EnvironmentFile=-/etc/blvm-ui.env
+ExecStart=/usr/local/bin/blvm-ui-next
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=220
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/blvm-ui
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

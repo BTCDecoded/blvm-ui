@@ -72,9 +72,9 @@
 
   const steps = $derived.by<StepId[]>(() => {
     const get: StepId[] = needGet ? ["get"] : [];
-    if (external) return ["welcome", "network", "validation", "pruning", ...get, "summary"];
+    if (external) return ["welcome", "network", "pruning", ...get, "summary"];
     return w.mode === "managed"
-      ? ["welcome", "mode", "network", "validation", "pruning", ...get, "storage", "modules", "summary"]
+      ? ["welcome", "mode", "network", "pruning", ...get, "storage", "modules", "summary"]
       : ["welcome", "mode", "summary"];
   });
   const cur = $derived(steps[Math.min(w.step, steps.length - 1)]);

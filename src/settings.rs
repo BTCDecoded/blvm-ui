@@ -110,6 +110,14 @@ pub struct ConsoleSettings {
     /// Extra environment for the node process; an empty value unsets the variable. The agent adds
     /// `BLVM_SCHNORR_PER_SIG=1` unless it is listed here.
     pub child_env: BTreeMap<String, String>,
+    /// Accept inbound P2P connections (`None` = node default, true). Written as `listen = false` in `blvm.toml`.
+    pub p2p_listen: Option<bool>,
+    /// Maximum outbound peers (`max_peers` in `blvm.toml`).
+    pub max_peers: Option<usize>,
+    /// Node-wide proxy URL (for example `socks5h://127.0.0.1:9050`), written under `[network] http_proxy`.
+    pub tor_proxy: Option<String>,
+    /// Advertise this node's own address to peers (`None` = node default, true). Written as `enable_self_advertisement`.
+    pub self_advertise: Option<bool>,
 }
 
 impl ConsoleSettings {
@@ -160,6 +168,10 @@ impl Default for ConsoleSettings {
             assume_valid_by_network: BTreeMap::new(),
             prune_by_network: BTreeMap::new(),
             child_env: BTreeMap::new(),
+            p2p_listen: None,
+            max_peers: None,
+            tor_proxy: None,
+            self_advertise: None,
         }
     }
 }
