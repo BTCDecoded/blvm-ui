@@ -52,7 +52,7 @@ export function createManaged(chain) {
     forceChecks: 0, // how many GET /api/node/releases?force=1 arrived
     proc: { state: "stopped", pid: null, since: null, exit_code: null, restarts: 0, last_error: null },
     network: "mainnet", // null until the user picks one, like the host
-    future: false, // MOCK-ONLY routes (modules, releases, update) that the Rust host does not have yet
+    future: false, // kept for the future= knob; module routes now follow the host and stay on for every managed scenario
     portTaken: null, // {port, pid, name}: another program holds the node's RPC port
     heights: { mainnet: 0, testnet4: 0, testnet: 0, signet: 0, regtest: 0 },
     lastUsed: {},
@@ -361,8 +361,7 @@ export function createManaged(chain) {
   // ---- modules (design E, L) --------------------------------------------
   const entry = (name) => INDEX.find((e) => e.name === name);
   function modulePages() {
-    // Older mock scenarios send an empty list: nothing installed, no module pages.
-    if (!mg.future) return [];
+    if (mg.mode === undefined) return [];
     const out = [];
     for (const m of mg.installed) {
       if (!m.enabled) continue;
@@ -554,6 +553,13 @@ export function createManaged(chain) {
           show_manual: true,
         });
       }
+    }
+    if (out.connected) {
+      out.mempool = { size: 1842, bytes: 1_240_000, usage: 1_510_000, max_mempool: 300_000_000, min_fee_sat_vb: 1.2, loaded: true };
+      out.fees = { fast_sat_vb: 12.4, normal_sat_vb: 6.1, economy_sat_vb: 2.3 };
+    } else {
+      out.mempool = null;
+      out.fees = null;
     }
     return out;
   }
@@ -796,10 +802,9 @@ export function createManaged(chain) {
       json(res, { message: "", error: null, ...r, status: chain.snapshot() });
       return true;
     }
-    // Module routes stay off unless the `modules` scenario or future=1 turns them on.
-    // /api/node/releases|install|update exist in every managed scenario (the host implements them with U4).
-    const future = /^\/api\/modules(\/(install|enable|disable|remove))?$/.test(p);
-    if (future && !mg.future) {
+    // Module routes follow the host: every managed or new-style scenario answers them.
+    const moduleRoute = /^\/api\/modules(\/(install|enable|disable|remove))?$/.test(p);
+    if (moduleRoute && mg.mode === undefined) {
       json(res, { ok: false, error: "This console has no such API route." }, 404);
       return true;
     }
@@ -995,8 +1000,7 @@ export function createManaged(chain) {
         mg.settings.stop_node_on_exit = b.stop_on_exit !== false;
         chain.load(b.network, mg.heights[b.network]);
         mg.proc = { state: "stopped", pid: null, since: Date.now(), exit_code: null, restarts: 0, last_error: null };
-        // Like the host, which ignores `modules` until the module manager exists.
-        if (mg.future) for (const name of b.modules ?? []) if (entry(name) && !entry(name).coming_soon) installModule(name);
+        for (const name of b.modules ?? []) if (entry(name) && !entry(name).coming_soon) installModule(name);
         if (b.start) netStart();
       } else if (b.mode === "standalone") {
         mg.mode = "standalone";
@@ -1007,6 +1011,94 @@ export function createManaged(chain) {
         return json(res, { ok: false, error: "mode must be managed or standalone" }, 400), true;
       }
       json(res, { ok: true, error: null, status: chain.snapshot(), ...setupExtra });
+      return true;
+    }
+    if (p === "/api/mining" && method === "GET") {
+      const snap = chain.snapshot();
+      const mining = INDEX.filter((e) => e.category === "mining" && !e.coming_soon).map((e) => {
+        const have = mg.installed.find((m) => m.name === e.name);
+        return {
+          name: e.name,
+          title: e.title,
+          description: e.description,
+          ports: e.ports ?? [],
+          installed: !!have,
+          version: have?.version ?? null,
+          enabled: !!have?.enabled,
+          loaded: !!have?.enabled && mg.proc.state === "running",
+        };
+      });
+      json(res, {
+        connected: !!snap.connected,
+        blocks: snap.connected ? snap.local_height : null,
+        difficulty: snap.connected ? 1.02e14 : null,
+        network_hashps: snap.connected ? 7.4e20 : null,
+        pooled_tx: snap.connected ? 1842 : null,
+        chain: snap.connected ? snap.network : null,
+        modules: mining,
+      });
+      return true;
+    }
+    if (p === "/api/block" && method === "GET") {
+      const snap = chain.snapshot();
+      if (!snap.connected) return json(res, { ok: false, error: "Node is not connected." }, 404), true;
+      const height = url.searchParams.get("height");
+      const hashQ = url.searchParams.get("hash");
+      const h = height !== null ? Number(height) : snap.local_height;
+      if (!Number.isInteger(h) || h < 0 || h > snap.local_height) {
+        return json(res, { ok: false, error: `Block ${height ?? hashQ ?? ""} not found` }, 404), true;
+      }
+      const hash = (hashQ && /^[0-9a-fA-F]{64}$/.test(hashQ) ? hashQ : h.toString(16).padStart(64, "0")).toLowerCase();
+      json(res, {
+        hash,
+        height: h,
+        confirmations: snap.local_height - h + 1,
+        time: Math.floor(Date.now() / 1000) - (snap.local_height - h) * 600,
+        mediantime: Math.floor(Date.now() / 1000) - (snap.local_height - h) * 600 - 1800,
+        n_tx: 2400,
+        size: 1_450_000,
+        strippedsize: 980_000,
+        weight: 3_980_000,
+        version: 0x20000000,
+        merkleroot: "11".repeat(32),
+        bits: "17034219",
+        nonce: 123456789,
+        difficulty: 1.02e14,
+        previousblockhash: Math.max(0, h - 1).toString(16).padStart(64, "0"),
+        nextblockhash: h < snap.local_height ? (h + 1).toString(16).padStart(64, "0") : null,
+        pruned_body: false,
+      });
+      return true;
+    }
+    if (p === "/api/diagnostics" && method === "GET") {
+      json(res, {
+        console_version: "v0.2.7",
+        generated_at: Math.floor(Date.now() / 1000),
+        os: "linux",
+        arch: "x86_64",
+        platform: "linux-x86_64",
+        page_size: 4096,
+        settings: { mode: mg.mode ?? "standalone", network: mg.network, show_logs: mg.settings.show_logs === true },
+        snapshot: { connected: chain.snapshot().connected, network: chain.snapshot().network },
+        loaded_modules: mg.installed.filter((m) => m.enabled).map((m) => m.name),
+        recent_logs: [],
+      });
+      return true;
+    }
+    if (p === "/api/console/release" && method === "GET") {
+      json(res, {
+        current: "v0.2.7",
+        latest: "v0.2.7",
+        published_at: Math.floor(Date.now() / 1000),
+        notes_url: "https://github.com/BTCDecoded/blvm-ui/releases/tag/v0.2.7",
+        asset: { name: "blvm-ui-v0.2.7-linux-x86_64.tar.gz", size: 9_501_732, platform: "linux-x86_64" },
+        update_available: false,
+        can_self_update: true,
+        self_update_reason: null,
+        channel: "self",
+        offline: false,
+        error: null,
+      });
       return true;
     }
     return false;

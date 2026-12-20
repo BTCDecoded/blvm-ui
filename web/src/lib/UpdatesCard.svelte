@@ -86,7 +86,11 @@
   const chip = $derived.by(() => {
     if (missing) return { health: "dead", text: "Not available" };
     if (running) return { health: "heal", text: "Updating…" };
-    if (blocked) return channel === "store" ? { health: "good", text: "Managed by the store" } : { health: "dead", text: "Off" };
+    if (blocked) {
+      if (channel === "store") return { health: "good", text: "Managed by the store" };
+      if (!latestTag) return { health: "dead", text: "Unavailable" };
+      return { health: "dead", text: "Off" };
+    }
     if (unsupported) return { health: "dead", text: "Not available here" };
     if (!rel) return { health: "heal", text: "Checking…" };
     if (noBinary) return { health: "heal", text: "No node installed" };

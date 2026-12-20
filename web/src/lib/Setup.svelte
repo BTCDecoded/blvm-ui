@@ -34,6 +34,8 @@
   const s = $derived(ui.snap);
   const rerun = $derived(s.setup_done !== false); // opened on purpose, not by a fresh install
   const external = $derived(!!s.managed?.agent.external); // Umbrel bundle: mode and data root are fixed
+  const modeLocked = $derived(!!saved.env_locked?.includes("mode"));
+  const skipMarksDone = $derived(external || modeLocked);
   const canManage = $derived(!!s.bundle_available || s.mode === "managed");
   const freeBytes = $derived((s.managed?.free_bytes || s.disk_free_bytes) ?? 0);
 
@@ -57,6 +59,7 @@
   });
   // What the host already has (a re-run is prefilled from it) and the node's built-in heights.
   let saved = $state<ConsoleSettings>({});
+  let settingsReady = $state(false);
 
   let test = $state<SetupTestResponse | null>(null);
   let testing = $state(false);
@@ -72,9 +75,10 @@
 
   const steps = $derived.by<StepId[]>(() => {
     const get: StepId[] = needGet ? ["get"] : [];
-    if (external) return ["welcome", "network", "pruning", ...get, "summary"];
+    if (external) return ["welcome", "network", "validation", "pruning", ...get, "summary"];
+    if (modeLocked) return ["welcome", "network", "validation", "pruning", ...get, "storage", "modules", "summary"];
     return w.mode === "managed"
-      ? ["welcome", "mode", "network", "pruning", ...get, "storage", "modules", "summary"]
+      ? ["welcome", "mode", "network", "validation", "pruning", ...get, "storage", "modules", "summary"]
       : ["welcome", "mode", "summary"];
   });
   const cur = $derived(steps[Math.min(w.step, steps.length - 1)]);
@@ -106,21 +110,25 @@
   onMount(() => {
     needGet = s.mode === "managed" && s.bundle_available === false;
     // Defaults, then whatever the host already knows (re-run is prefilled).
-    w.mode = s.mode === "managed" || (canManage && !rerun) ? "managed" : "standalone";
-    w.rpc = s.rpc_addr || "127.0.0.1:48332";
+    w.mode = modeLocked || s.mode === "managed" || (canManage && !rerun) ? "managed" : "standalone";
+    w.rpc = usableRpc(s.rpc_addr);
     // No default network on a fresh install: the user must pick one. A re-run is prefilled with the choice
     // already made (below), which is the user's own pick, not a suggestion.
     if (rerun && s.managed) w.network = s.managed.network ?? null;
     getSettings()
       .then((c) => {
         if (c.mode && rerun) w.mode = c.mode;
-        if (c.rpc) w.rpc = c.rpc;
+        if (c.rpc) w.rpc = usableRpc(c.rpc);
+        if (c.env_locked?.includes("mode")) w.mode = "managed";
         if (c.network && rerun) w.network = c.network;
         if (c.data_root) w.dataRoot = c.data_root;
         if (c.stop_node_on_exit !== undefined) w.stopOnExit = c.stop_node_on_exit;
         saved = c;
+        settingsReady = true;
       })
-      .catch(() => {});
+      .catch(() => {
+        settingsReady = true;
+      });
   });
 
   // The validation choice follows the network: what is saved for that network (else the global setting, else the
@@ -325,7 +333,13 @@
     if (w.step > 0) w.step--;
   }
   // Changing mode changes the step list; stay on the same position.
+  function usableRpc(addr?: string | null) {
+    const t = (addr ?? "").trim();
+    return t && t !== "—" ? t : "127.0.0.1:48332";
+  }
+
   function pickMode(m: Mode) {
+    if (modeLocked && m !== "managed") return;
     w.mode = m;
     test = null;
   }
@@ -384,12 +398,23 @@
   }
 
   // "Skip, I already have a node": standalone against the current target, setup marked done.
-  function skip() {
+  // A mode-locked managed console (BLVM_UI_MODE=managed, Umbrel) cannot switch to watching another node.
+  async function skip() {
     if (rerun) {
       ui.setupOpen = false;
       return;
     }
-    if (external) {
+    let locked = skipMarksDone;
+    if (!locked) {
+      try {
+        const c = await getSettings();
+        saved = c;
+        locked = !!c.env_locked?.includes("mode");
+      } catch {
+        // Settings could not be read: keep the unlocked path and let the host refuse a mode change.
+      }
+    }
+    if (external || locked) {
       void markDone();
       return;
     }
@@ -402,7 +427,7 @@
     return { update: () => node.scrollIntoView({ block: "nearest" }) };
   }
 
-  const skipLabel = $derived(rerun ? "Close" : external ? "Skip for now" : "Skip");
+  const skipLabel = $derived(rerun ? "Close" : skipMarksDone ? "Skip for now" : "Skip");
 
   const regular = NETWORKS.filter((n) => !n.developer);
   const developer = NETWORKS.filter((n) => n.developer);
@@ -475,10 +500,11 @@
             type="button"
             class="choice {w.mode === 'standalone' ? 'is-on' : ''}"
             aria-pressed={w.mode === "standalone"}
+            disabled={modeLocked}
             onclick={() => pickMode("standalone")}
           >
             <span class="choice-name">Connect to my existing node</span>
-            <span class="choice-text">You run the node yourself. The console watches it over RPC.</span>
+            <span class="choice-text">{modeLocked ? "This console is set to run its own node." : "You run the node yourself. The console watches it over RPC."}</span>
           </button>
         </div>
 
@@ -592,7 +618,7 @@
           <p class="ui-note">Checking the latest release…</p>
         {:else if relState === "missing"}
           <p class="ui-lead max-w-2xl">This {external ? "app" : "console"} cannot download the node program here.</p>
-          {#if external}
+          {#if skipMarksDone}
             <p class="ui-note mt-3">You can skip setup for now. The Node page shows what is missing.</p>
             <button type="button" class="ui-btn mt-4" disabled={saving} onclick={skip}>Skip for now</button>
           {:else}
@@ -611,10 +637,14 @@
             aarch64) and Windows (x86_64).
           </p>
           <p class="ui-note mt-3">
-            You can finish setup without a node and connect to one you run yourself. After setup, open Settings and
-            use Console Target to point the console at it.
+            {#if skipMarksDone}
+              You can skip setup for now. The Node page shows what is missing.
+            {:else}
+              You can finish setup without a node and connect to one you run yourself. After setup, open Settings and
+              use Console Target to point the console at it.
+            {/if}
           </p>
-          <button type="button" class="ui-btn mt-4" onclick={skip}>Finish without a node</button>
+          <button type="button" class="ui-btn mt-4" onclick={skip}>{skipMarksDone ? "Skip for now" : "Finish without a node"}</button>
         {:else if !canGet}
           {#if rel?.offline}
             <!-- GitHub could not be reached: the reason is the host's own sentence, and trying again is the way on. -->
@@ -627,13 +657,13 @@
           {/if}
           <div class="mt-4 flex flex-wrap gap-2">
             <button type="button" class="ui-btn" onclick={() => loadRelease(true)}>Try again</button>
-            {#if external}
+            {#if skipMarksDone}
               <button type="button" class="ui-btn-ghost" disabled={saving} onclick={skip}>Skip for now</button>
             {:else}
               <button type="button" class="ui-btn-ghost" onclick={skip}>Finish without a node</button>
             {/if}
           </div>
-          {#if !external}
+          {#if !skipMarksDone}
             <p class="ui-note mt-3">
               Without a node you can connect to one you run yourself, in Settings under Console Target.
             </p>
@@ -706,7 +736,7 @@
                 <button type="button" class="ui-btn-ghost" disabled={starting} onclick={() => download(true)}>
                   Try anyway (a newer release may support this device)
                 </button>
-                {#if external}
+                {#if skipMarksDone}
                   <button type="button" class="ui-btn-ghost" disabled={saving} onclick={skip}>Skip for now</button>
                 {:else}
                   <button type="button" class="ui-btn-ghost" onclick={skip}>Finish without a node</button>
@@ -829,9 +859,9 @@
     <div class="foot">
       {#if cur === "welcome"}
         <button type="button" class="ui-btn-ghost" disabled={saving} onclick={skip}>
-          {rerun ? "Close" : external ? "Skip for now" : "Skip, I already have a node"}
+          {rerun ? "Close" : skipMarksDone ? "Skip for now" : "Skip, I already have a node"}
         </button>
-        <button type="button" class="ui-btn" onclick={next}>Set up</button>
+        <button type="button" class="ui-btn" disabled={!settingsReady} onclick={next}>Set up</button>
       {:else if cur === "mode"}
         <button type="button" class="ui-btn-ghost" onclick={back}>Back</button>
         <button type="button" class="ui-btn" disabled={!nextOk} onclick={next}>Next</button>

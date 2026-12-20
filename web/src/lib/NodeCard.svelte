@@ -34,6 +34,7 @@
   const installed = $derived(installedVersion(m));
   const reports = $derived(nodeReports(s, installed));
   const noNetwork = $derived(m.network === null);
+  const noBinary = $derived(s.bundle_available === false);
   const storage = $derived(storageView(s.pruning, true));
   const uptime = $derived(st === "running" && proc.since ? durLabel(Date.now() / 1000 - proc.since) : "—");
 
@@ -145,6 +146,8 @@
       No network has been chosen yet, so there is nothing to start.
       <button type="button" class="ui-link" onclick={() => (ui.setupOpen = true)}>Run setup</button>
     </p>
+  {:else if noBinary}
+    <p class="ui-note mt-4">No node program is installed yet. Use Updates below to download the official release.</p>
   {/if}
 
   {#if proc.notice && (st === "running" || st === "starting") && !agentGone}
@@ -170,6 +173,11 @@
           The node was not started: another program is using its port.
           {#if proc.last_error}<span class="block pt-1 text-muted">{proc.last_error}</span>{/if}
         </p>
+      {:else if proc.exit_code === null && proc.last_error}
+        <p class="ui-lead ui-bad">
+          The node could not start.
+          <span class="block pt-1 text-muted">{proc.last_error}</span>
+        </p>
       {:else}
         <p class="ui-lead ui-bad">
           The node stopped unexpectedly{proc.exit_code !== null ? ` (exit code ${proc.exit_code})` : ""}.
@@ -190,7 +198,7 @@
         </button>
       {/if}
       {#if st === "stopped" || st === "crashed"}
-        <button type="button" class="power-btn is-start" disabled={!idle || noNetwork} onclick={() => act("start")}>
+        <button type="button" class="power-btn is-start" disabled={!idle || noNetwork || noBinary} onclick={() => act("start")}>
           <Icon name="power" class="h-4 w-4" /> {st === "crashed" ? "Try again" : "Start"}
         </button>
       {:else}

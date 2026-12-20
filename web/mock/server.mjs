@@ -24,11 +24,10 @@
 //                      (external=0 shows the desktop flow, platform_supported=0 the unsupported-platform message)
 //   update-available   running 0.1.59, 0.1.60 is out; Update runs the same job (download, check, test, install, restart)
 //   updates-off        running 0.1.59, channel "store" (Umbrel, BLVM_UI_UPDATES=0): the card says where to update
-//   modules            Stratum V2 installed (Mining appears in the sidebar), ZMQ installed but off   (MOCK-ONLY routes)
+//   modules            Stratum V2 installed (Mining appears in the sidebar), ZMQ installed but off
 //
-// Host parity. /api/node/releases, /api/node/install (GET job, POST start) and /api/node/update exist in every
-// managed scenario. The mock serves /api/modules* in the `modules` scenario (or with &future=1). Other scenarios
-// keep the older empty-modules answers: those routes return JSON 404, and modules_pages is empty.
+// Host parity. /api/node/releases, /api/node/install (GET job, POST start), /api/node/update, /api/modules*,
+// /api/mining, /api/block, /api/diagnostics and /api/console/release exist in every managed scenario.
 //
 // Control (used by the screenshot script and for hand-testing):
 //   GET /__mock?scenario=ibd&live=0    switch scenario, freeze or unfreeze
@@ -49,7 +48,7 @@
 //                missing block that blocks the queue; stall=0 resumes)  crawl=1 (the tip creeps +1..3 blocks a second and the feed has one tile per height, like the host's
 //                feed.rs does for steps under 8; crawl=0 back to the ~40 blocks/s bursts)  tip=1000&height=1000 (a tiny chain, to see "All 1,001 blocks" / "288 of 1,001")
 
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +56,7 @@ import { createManaged, NETS } from "./managed.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = process.env.MOCK_DIST ? normalize(process.env.MOCK_DIST) : join(HERE, "..", "dist");
+const UI_VERSION = `v${JSON.parse(readFileSync(join(HERE, "..", "package.json"), "utf8")).version}`;
 const PORT = Number(process.env.MOCK_PORT || 3850);
 const FALLBACK_TIP = 980_582; // mainnet tip on 2026-12-17 (mempool.space)
 const BLOCK_SECS = Number(process.env.MOCK_BLOCK_SECS ?? 60);
@@ -312,11 +312,13 @@ function baseSnapshot() {
     disk_free_bytes: freeBytes,
     disk_total_bytes: totalBytes,
     disk_vol_used_label: bytes(totalBytes - freeBytes)[2],
+    mempool: { size: 1842, bytes: 1_240_000, usage: 1_510_000, max_mempool: 300_000_000, min_fee_sat_vb: 1.2, loaded: true },
+    fees: { fast_sat_vb: 12.4, normal_sat_vb: 6.1, economy_sat_vb: 2.3 },
     feed: state.feed,
     feed_waiting: false,
     arrival: state.arrival,
     last_check: "just now",
-    ui_version: "v0.2.0",
+    ui_version: UI_VERSION,
     ui_uptime: uptime(UI_UP_SECS + elapsed),
     rpc_failures: 0,
     show_manual: false,
