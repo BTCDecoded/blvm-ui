@@ -2199,6 +2199,58 @@ fn valid_proxy_url(s: &str) -> bool {
     valid_rpc_addr(rest)
 }
 
+/// Load a module and keep checking until the node still reports it.
+///
+/// RPC answers before the module IPC socket is bound. `loadmodule` waits for
+/// that bind, so this call uses the node's 60s RPC deadline. Retry a startup
+/// miss, and treat a module that is gone from `listmodules` as a failure.
+async fn load_module_and_confirm(rpc_addr: &str, name: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match crate::rpc::call_params_timeout(
+            rpc_addr,
+            "loadmodule",
+            json!([name]),
+            Duration::from_secs(60),
+        )
+        .await
+        {
+            Ok(_) => break,
+            Err(e) => {
+                let msg = e.to_string();
+                if module_listed(rpc_addr, name).await {
+                    return Ok(());
+                }
+                let retry = msg.contains("allow_unsigned_modules")
+                    || msg.contains("Module system not available")
+                    || msg.contains("not started")
+                    || crate::rpc::is_frozen_error(&msg);
+                if !retry || Instant::now() >= deadline {
+                    return Err(msg);
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    }
+    for _ in 0..15 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if module_listed(rpc_addr, name).await {
+            return Ok(());
+        }
+    }
+    Err(format!("{name} started and then exited"))
+}
+
+async fn module_listed(rpc_addr: &str, name: &str) -> bool {
+    match crate::rpc::call(rpc_addr, "listmodules").await {
+        Ok(Value::Array(items)) => items.iter().any(|item| {
+            item.as_str() == Some(name)
+                || item.get("name").and_then(|v| v.as_str()) == Some(name)
+        }),
+        _ => false,
+    }
+}
+
 // ---- Modules (/api/modules*) ----------------------------------------------------------------
 
 pub async fn modules_json(state: &Shared) -> Value {
@@ -2251,7 +2303,7 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
                         crate::state::stamp_power(&mut g);
                     }
                     if connected {
-                        if let Err(e) = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await {
+                        if let Err(e) = load_module_and_confirm(&rpc_addr, name).await {
                             return err(502, format!("{name} was installed, but the node did not load it: {e}"));
                         }
                     }
@@ -2271,7 +2323,7 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
                 crate::state::stamp_power(&mut g);
             }
             if connected {
-                if let Err(e) = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await {
+                if let Err(e) = load_module_and_confirm(&rpc_addr, name).await {
                     return err(502, format!("Could not load {name}: {e}"));
                 }
             }
@@ -2392,7 +2444,14 @@ pub async fn mining_reload(state: &Shared, name: &str) -> (u16, Value) {
         return err(400, "Unknown mining module.");
     }
     let rpc_addr = state.read().await.rpc_addr.clone();
-    match crate::rpc::call_params(&rpc_addr, "reloadmodule", json!([name])).await {
+    match crate::rpc::call_params_timeout(
+        &rpc_addr,
+        "reloadmodule",
+        json!([name]),
+        Duration::from_secs(60),
+    )
+    .await
+    {
         Ok(res) => (200, json!({ "ok": true, "result": res })),
         Err(e) => err(502, format!("Could not reload {name}: {e}")),
     }
