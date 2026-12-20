@@ -201,8 +201,10 @@ jobs:
               exit 1
             fi
           done
-          tar -tzf "dist-release/blvm-ui-${TAG}-linux-x86_64.tar.gz" | grep -q 'geo/dbip-country-lite\.mmdb$'
-          dpkg-deb -c "dist-release/blvm-ui_${VER}_amd64.deb" | grep -q '/usr/share/blvm-ui/geo/dbip-country-lite\.mmdb$'
+          tar_list="$(tar -tzf "dist-release/blvm-ui-${TAG}-linux-x86_64.tar.gz")"
+          grep -q 'geo/dbip-country-lite\.mmdb$' <<< "${tar_list}"
+          deb_list="$(dpkg-deb -c "dist-release/blvm-ui_${VER}_amd64.deb")"
+          grep -q '/usr/share/blvm-ui/geo/dbip-country-lite\.mmdb$' <<< "${deb_list}"
           (cd dist-release && sha256sum -c checksums.sha256)
 
       - name: Upload assets to GitHub Release
