@@ -79,11 +79,6 @@
   });
 
   const anyLoaded = $derived((data?.modules ?? []).some((m) => m.loaded));
-  const poolEntries = $derived(
-    data?.commons_pool && typeof data.commons_pool === "object"
-      ? Object.entries(data.commons_pool).filter(([, v]) => v !== null && typeof v !== "object")
-      : [],
-  );
 </script>
 
 <section class="ui-page">
@@ -172,22 +167,6 @@
       </article>
     {/each}
   </div>
-
-  {#if poolEntries.length > 0}
-    <article class="panel ui-card">
-      <div class="ui-head">
-        <h3 class="ui-title"><Icon name="users" class="h-5 w-5 text-muted" /> Commons Pool Live Status</h3>
-      </div>
-      <dl class="pool-list">
-        {#each poolEntries as [k, v]}
-          <div>
-            <dt>{k}</dt>
-            <dd class="font-mono">{String(v)}</dd>
-          </div>
-        {/each}
-      </dl>
-    </article>
-  {/if}
 </section>
 
 <style>
@@ -220,20 +199,5 @@
     .mining-grid {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
-  }
-  .pool-list {
-    font-size: 0.95rem;
-  }
-  .pool-list > div {
-    display: flex;
-    justify-content: space-between;
-    padding: 0.5rem 0;
-    border-top: 1px solid var(--color-line);
-  }
-  .pool-list > div:first-child {
-    border-top: 0;
-  }
-  .pool-list dt {
-    color: var(--color-muted);
   }
 </style>

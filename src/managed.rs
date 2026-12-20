@@ -675,7 +675,7 @@ pub fn modules_pages_for<S: AsRef<str>>(enabled_modules: &[S]) -> Vec<String> {
         let id = m.as_ref();
         let id = id.strip_prefix("blvm-").unwrap_or(id);
         let page = match id {
-            "stratum-v2" | "commons-pool" | "datum" | "gridpool" => "mining",
+            "stratum-v2" | "datum" | "gridpool" => "mining",
             _ => continue,
         };
         if !out.iter().any(|p| p == page) {
@@ -2330,11 +2330,10 @@ pub async fn mining_json(state: &Shared) -> Value {
             g.loaded_modules.clone(),
         )
     };
-    let (mining_info, live_loaded, commons_pool) = if connected {
+    let (mining_info, live_loaded) = if connected {
         let calls = vec![
             crate::rpc::RpcCall::method("getmininginfo"),
             crate::rpc::RpcCall::method("listmodules"),
-            crate::rpc::RpcCall::method("commons_status"),
         ];
         match crate::rpc::call_batch_calls(&rpc_addr, &calls).await {
             Ok(mut ans) => {
@@ -2349,13 +2348,12 @@ pub async fn mining_json(state: &Shared) -> Value {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or(loaded_cached);
-                let cp = ans.get_mut(2).and_then(Option::take);
-                (mi, mods, cp)
+                (mi, mods)
             }
-            Err(_) => (None, loaded_cached, None),
+            Err(_) => (None, loaded_cached),
         }
     } else {
-        (None, loaded_cached, None)
+        (None, loaded_cached)
     };
 
     let installed = crate::modules::discover_installed(&root, &disabled, &live_loaded);
@@ -2385,7 +2383,6 @@ pub async fn mining_json(state: &Shared) -> Value {
         "pooled_tx": mining_info.as_ref().and_then(|v| v.get("pooledtx")).and_then(Value::as_u64),
         "chain": mining_info.as_ref().and_then(|v| v.get("chain")).and_then(Value::as_str),
         "modules": mining_modules,
-        "commons_pool": commons_pool,
     })
 }
 

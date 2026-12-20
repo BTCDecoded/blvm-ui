@@ -167,7 +167,6 @@ export type MiningStatus = {
   pooled_tx: number | null;
   chain: string | null;
   modules: MiningModuleRow[];
-  commons_pool: Record<string, unknown> | null;
 };
 
 export type ConsoleReleaseInfo = {

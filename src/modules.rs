@@ -69,17 +69,6 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             coming_soon: false,
         },
         ModuleIndexEntry {
-            name: "blvm-commons-pool".into(),
-            repo: "BTCDecoded/blvm-commons-pool".into(),
-            title: "Commons Pool".into(),
-            description: "Decentralized pooled mining coinbase splitting on your node.".into(),
-            category: "mining".into(),
-            pages: vec!["mining".into()],
-            ports: vec![],
-            platforms: supported(),
-            coming_soon: true,
-        },
-        ModuleIndexEntry {
             name: "blvm-datum".into(),
             repo: "BTCDecoded/blvm-datum".into(),
             title: "DATUM".into(),
@@ -950,11 +939,10 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Checksum mismatch"), "got: {err}");
 
-        // Commons Pool is marked coming_soon until it ships a release.
-        let pool_err = install_module(&root, "blvm-commons-pool", "linux-x86_64", false)
+        let unknown_err = install_module(&root, "blvm-not-a-module", "linux-x86_64", false)
             .await
             .unwrap_err();
-        assert!(pool_err.contains("no release yet"), "got: {pool_err}");
+        assert!(unknown_err.contains("Unknown module"), "got: {unknown_err}");
 
         server.abort();
         let _ = std::fs::remove_dir_all(&root);

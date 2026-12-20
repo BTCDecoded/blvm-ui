@@ -60,7 +60,7 @@ you finish it.
    runs it once to see that it works on this computer, and installs it.
 6. **Storage and options** (desktop). Where the data goes, whether to start the node now, and whether to stop it when
    the console quits.
-7. **Modules.** Optional add-ons (Stratum V2, Commons Pool, DATUM, Miniscript, ZeroMQ, Address Index, Selective Sync, Governance) that can be installed and toggled from Settings → Modules.
+7. **Modules.** Optional add-ons (Stratum V2, DATUM, Miniscript, ZeroMQ, Address Index, Selective Sync, Governance) that can be installed and toggled from Settings → Modules.
 8. **Summary.** What you picked and how much disk it needs. *Start* writes your choices and starts the node.
 
 | Pick a network | Get the node | Download |
