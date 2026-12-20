@@ -633,7 +633,7 @@ export type SetupRequest = {
   prune_keep_blocks?: number | null;
   /** Host only: delete the chain data of a network that goes from pruned back to full (see `confirm_wipe`). */
   confirm_wipe?: boolean;
-  /** Not used by the host yet (modules arrive with U5); sent so the wizard's choice is not lost. */
+  /** Wizard module ids. The host stores them in `modules_selected`. */
   modules: string[];
 };
 export type SetupResponse = { ok: boolean; error?: string | null; status?: Snapshot; warning?: string; note?: string };

@@ -188,6 +188,12 @@ pub struct NodeConfigExtras {
     pub tor_proxy: Option<String>,
     pub self_advertise: Option<bool>,
     pub modules_disabled: Vec<String>,
+    /// The managed program is BLVM Minimal. Start then requires the profile document
+    /// that shipped with that install.
+    pub minimal: bool,
+    /// The profile document that shipped with the installed node, when there is one.
+    /// The console overlays only the login and optional pruning.
+    pub profile_document: Option<String>,
 }
 
 /// The text of `blvm.toml`, written before every start. `transport_preference` is the one key the node insists
@@ -203,6 +209,10 @@ pub fn node_config_toml_with_extras(
     prune_keep_blocks: Option<u64>,
     extras: &NodeConfigExtras,
 ) -> String {
+    if let Some(profile) = extras.profile_document.as_deref() {
+        return overlay_profile_document(profile, auth, prune_keep_blocks)
+            .unwrap_or_else(|e| format!("# profile document could not be applied: {e}\n"));
+    }
     let mut out = String::from(
         "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
          transport_preference = \"tcponly\"\n",
@@ -229,18 +239,163 @@ pub fn node_config_toml_with_extras(
     if let Some(n) = prune_keep_blocks {
         out.push_str(&pruning_toml(n));
     }
+    // The node looks for modules in `modules_dir` relative to its working folder
+    // (`<root>/networks/<net>/`). The console installs them in `<root>/modules/`.
+    // Official module releases are checksum-verified and currently unsigned, so the
+    // managed standard node is told to load those unsigned modules.
+    out.push_str("\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\n");
     if !extras.modules_disabled.is_empty() {
         let items: Vec<String> = extras
             .modules_disabled
             .iter()
             .map(|m| toml_string(m))
             .collect();
-        out.push_str(&format!(
-            "\n[modules]\ndisabled_modules = [{}]\n",
-            items.join(", ")
-        ));
+        out.push_str(&format!("disabled_modules = [{}]\n", items.join(", ")));
     }
     out
+}
+
+/// Sidecar next to a versioned node program: `blvm-minimal-v0.3.0.profile.toml`.
+pub fn profile_sidecar(bin: &Path) -> PathBuf {
+    let mut name = bin.as_os_str().to_os_string();
+    name.push(".profile.toml");
+    PathBuf::from(name)
+}
+
+/// The profile document kept with the installed program, if the release shipped one.
+pub fn load_profile_document(bin: &Path) -> Option<String> {
+    let mut cands = vec![profile_sidecar(bin)];
+    if let Ok(resolved) = std::fs::canonicalize(bin) {
+        cands.push(profile_sidecar(&resolved));
+    }
+    if let Ok(target) = std::fs::read_link(bin) {
+        let resolved = if target.is_absolute() {
+            target
+        } else {
+            bin.parent().unwrap_or(bin).join(target)
+        };
+        cands.push(profile_sidecar(&resolved));
+    }
+    for cand in cands {
+        if let Ok(text) = std::fs::read_to_string(&cand) {
+            if text.lines().any(|l| l.trim_start().starts_with("profile")) {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+fn profile_table(doc: &str) -> Option<toml::Table> {
+    doc.parse().ok()
+}
+
+fn addr_host_is_loopback(addr: &str) -> bool {
+    let host = addr
+        .rsplit_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(addr)
+        .trim_matches(['[', ']']);
+    host == "localhost"
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn loopback_same_port(addr: &str) -> String {
+    match addr.rsplit_once(':') {
+        Some((_, port)) => format!("127.0.0.1:{port}"),
+        None => "127.0.0.1".into(),
+    }
+}
+
+/// The shipped document keeps P2P on this computer: `listen = false`, or a loopback `listen_addr`.
+pub fn profile_listen_loopback(doc: &str) -> bool {
+    let Some(table) = profile_table(doc) else {
+        return false;
+    };
+    if table.get("listen").and_then(|v| v.as_bool()) == Some(false) {
+        return true;
+    }
+    table
+        .get("listen_addr")
+        .and_then(|v| v.as_str())
+        .is_some_and(addr_host_is_loopback)
+}
+
+/// The shipped document binds RPC on this computer.
+pub fn profile_rpc_loopback(doc: &str) -> bool {
+    profile_table(doc)
+        .and_then(|t| t.get("rpc_addr").and_then(|v| v.as_str()).map(str::to_string))
+        .is_some_and(|addr| addr_host_is_loopback(&addr))
+}
+
+/// The shipped document already names assume-valid settings, so the console may pass its own.
+pub fn profile_has_assume_valid(doc: &str) -> bool {
+    profile_table(doc)
+        .and_then(|t| t.get("block_validation").cloned())
+        .is_some()
+}
+
+pub fn profile_forbids_proxy(doc: &str) -> bool {
+    let Some(table) = profile_table(doc) else {
+        return false;
+    };
+    table.get("profile").and_then(|v| v.as_str()).is_some()
+        && table
+            .get("network")
+            .and_then(|v| v.as_table())
+            .and_then(|n| n.get("http_proxy"))
+            .is_none()
+}
+
+/// Keep the shipped profile and write only the console login and optional pruning.
+pub fn overlay_profile_document(
+    doc: &str,
+    auth: Option<&RpcAuth>,
+    prune_keep_blocks: Option<u64>,
+) -> Result<String, String> {
+    let mut table: toml::Table = doc
+        .parse()
+        .map_err(|e| format!("profile document is not TOML: {e}"))?;
+    if table.get("profile").and_then(|v| v.as_str()).is_none() {
+        return Err("profile document does not name a profile.".into());
+    }
+    let mut rpc = table
+        .get("rpc_auth")
+        .and_then(|v| v.as_table())
+        .cloned()
+        .unwrap_or_default();
+    rpc.insert("required".into(), toml::Value::Boolean(true));
+    if let Some(auth) = auth {
+        rpc.insert("username".into(), toml::Value::String(auth.user.clone()));
+        rpc.insert("password".into(), toml::Value::String(auth.pass.clone()));
+    }
+    table.insert("rpc_auth".into(), toml::Value::Table(rpc));
+    if let Some(n) = prune_keep_blocks {
+        let pruning: toml::Table = pruning_toml(n)
+            .parse()
+            .map_err(|e| format!("pruning block is not TOML: {e}"))?;
+        let mut storage = table
+            .get("storage")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
+        if let Some(block) = pruning
+            .get("storage")
+            .and_then(|v| v.as_table())
+            .and_then(|s| s.get("pruning"))
+            .cloned()
+        {
+            storage.insert("pruning".into(), block);
+        }
+        table.insert("storage".into(), toml::Value::Table(storage));
+    }
+    let body = toml::to_string(&table).map_err(|e| format!("cannot write profile document: {e}"))?;
+    Ok(format!(
+        "# Written by Commons Node before every start of the node. Changes here are overwritten.\n{body}"
+    ))
 }
 
 /// The node's `[storage.pruning]` block for "keep the newest `n` blocks". Every key is written: the node's
@@ -277,11 +432,23 @@ pub fn write_node_config_with_extras(
     prune_keep_blocks: Option<u64>,
     extras: &NodeConfigExtras,
 ) -> std::io::Result<()> {
-    crate::fsutil::write_atomic_bytes(
-        &net_dir.join(NODE_CONFIG_FILE),
-        node_config_toml_with_extras(auth, prune_keep_blocks, extras).as_bytes(),
-        Some(0o600),
-    )
+    if extras.minimal && extras.profile_document.is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "This BLVM Minimal install has no profile document.",
+        ));
+    }
+    let text = if extras.profile_document.is_some() {
+        overlay_profile_document(
+            extras.profile_document.as_deref().unwrap_or(""),
+            auth,
+            prune_keep_blocks,
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
+    } else {
+        node_config_toml_with_extras(auth, prune_keep_blocks, extras)
+    };
+    crate::fsutil::write_atomic_bytes(&net_dir.join(NODE_CONFIG_FILE), text.as_bytes(), Some(0o600))
 }
 
 /// Where to dial a node that was told to bind `addr`: the address itself, except that "any address"
@@ -379,8 +546,29 @@ pub fn listen_addr(net: &Network) -> String {
 
 fn listen_addr_for(cfg: &AgentConfig, net: &Network) -> String {
     // A port chosen by a test (`p2p_port`) belongs to a node that must not be reachable from the network.
-    let host = if cfg.p2p_port.is_some() { "127.0.0.1" } else { "0.0.0.0" };
+    // BLVM Minimal refuses a public listen address.
+    let loopback = cfg.p2p_port.is_some()
+        || cfg
+            .extras
+            .profile_document
+            .as_deref()
+            .is_some_and(profile_listen_loopback);
+    let host = if loopback { "127.0.0.1" } else { "0.0.0.0" };
     format!("{host}:{}", cfg.p2p(net))
+}
+
+fn rpc_addr_for(cfg: &AgentConfig, net: &Network) -> String {
+    let addr = cfg.rpc_addr.clone().unwrap_or_else(|| networks::default_rpc(net));
+    if cfg
+        .extras
+        .profile_document
+        .as_deref()
+        .is_some_and(profile_rpc_loopback)
+    {
+        loopback_same_port(&addr)
+    } else {
+        addr
+    }
 }
 
 pub fn build_args(cfg: &AgentConfig, net: &Network) -> Vec<String> {
@@ -390,11 +578,23 @@ pub fn build_args(cfg: &AgentConfig, net: &Network) -> Vec<String> {
         "--data-dir".into(),
         "./data".into(),
         "--rpc-addr".into(),
-        cfg.rpc_addr.clone().unwrap_or_else(|| networks::default_rpc(net)),
+        rpc_addr_for(cfg, net),
         "--listen-addr".into(),
         listen_addr_for(cfg, net),
     ];
-    args.extend(assume_valid_args(cfg.assume_valid.as_deref(), net));
+    match cfg.extras.profile_document.as_deref() {
+        Some(doc) if profile_has_assume_valid(doc) => {
+            args.extend(assume_valid_args(cfg.assume_valid.as_deref(), net));
+        }
+        Some(_) => {
+            // The shipped document has no assume-valid block. The node applies the profile;
+            // the console only states an explicit "off".
+            if matches!(cfg.assume_valid.as_deref().map(str::trim), Some("off") | Some("0")) {
+                args.push("--noassumevalid".into());
+            }
+        }
+        None => args.extend(assume_valid_args(cfg.assume_valid.as_deref(), net)),
+    }
     // Always: without it the node may pick up `~/.config/blvm/blvm.toml` or `/etc/blvm/blvm.toml` instead of the
     // file the console wrote (it only looks in its working folder when nothing else is named).
     args.push("--config".into());
@@ -1250,10 +1450,36 @@ impl Inner {
                     .into(),
             );
         }
+        let mut extras = cfg.extras.clone();
+        if extras.profile_document.is_none() {
+            extras.profile_document = cfg.bin.as_deref().and_then(load_profile_document);
+        }
+        if extras.minimal && extras.profile_document.is_none() {
+            return self.fail_start(
+                epoch,
+                "This BLVM Minimal install has no profile document, so it was not started.".into(),
+            );
+        }
+        if extras.profile_document.as_deref().is_some_and(profile_forbids_proxy)
+            && extras.tor_proxy.as_deref().is_some_and(|s| !s.trim().is_empty())
+        {
+            return self.fail_start(
+                epoch,
+                "The installed node's profile does not use a Tor or HTTP proxy, so it was not started.".into(),
+            );
+        }
+        if extras.profile_document.as_deref().is_some_and(profile_rpc_loopback)
+            && cfg.rpc().as_deref().is_some_and(rpc_exposed)
+        {
+            return self.fail_start(
+                epoch,
+                "The installed node's profile accepts RPC only on this computer, so it was not started.".into(),
+            );
+        }
         // The config file is written before every start, with or without a login: the node reads `./blvm.toml`
         // from its working folder even when it is not told which file to use, so a file left from an earlier
         // start (with a login, or with pruning) must never be applied by accident.
-        if let Err(e) = write_node_config_with_extras(&dir, cfg.rpc_auth.as_ref(), cfg.prune_keep_blocks, &cfg.extras) {
+        if let Err(e) = write_node_config_with_extras(&dir, cfg.rpc_auth.as_ref(), cfg.prune_keep_blocks, &extras) {
             return self.fail_start(epoch, format!("Cannot write {}: {e}", dir.join(NODE_CONFIG_FILE).display()));
         }
         // Remember in `meta.json` that this folder has been used by a pruning node: the node starts deleting old
@@ -1271,7 +1497,9 @@ impl Inner {
                 }
             }
         }
-        let args = build_args(&cfg, net);
+        let mut start_cfg = cfg.clone();
+        start_cfg.extras = extras;
+        let args = build_args(&start_cfg, net);
         let mut log = match std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
             Ok(f) => f,
             Err(e) => return self.fail_start(epoch, format!("Cannot open {}: {e}", log_path.display())),
@@ -2893,6 +3121,27 @@ esac
             build_args(&c, mainnet),
             ["--network", "mainnet", "--data-dir", "./data", "--rpc-addr", "127.0.0.1:8332", "--listen-addr", "0.0.0.0:8333", "--config", "./blvm.toml"]
         );
+        c.extras.profile_document = Some(
+            "profile = \"from-release\"\nlisten = false\nlisten_addr = \"127.0.0.1:8333\"\nrpc_addr = \"127.0.0.1:8332\"\n".into(),
+        );
+        assert_eq!(
+            build_args(&c, mainnet),
+            ["--network", "mainnet", "--data-dir", "./data", "--rpc-addr", "127.0.0.1:8332", "--listen-addr", "127.0.0.1:8333", "--config", "./blvm.toml"]
+        );
+        c.rpc_addr = Some("0.0.0.0:8332".into());
+        assert!(build_args(&c, mainnet).contains(&"127.0.0.1:8332".to_string()));
+        c.rpc_addr = None;
+        c.assume_valid = Some("off".into());
+        assert!(build_args(&c, mainnet).contains(&"--noassumevalid".to_string()));
+        c.assume_valid = None;
+        c.extras.profile_document = Some(
+            "profile = \"from-release\"\nlisten = true\n[block_validation]\nassume_valid_height = 1\n".into(),
+        );
+        assert_eq!(
+            build_args(&c, mainnet),
+            ["--network", "mainnet", "--data-dir", "./data", "--rpc-addr", "127.0.0.1:8332", "--listen-addr", "0.0.0.0:8333", "--config", "./blvm.toml"]
+        );
+        c.extras.profile_document = None;
         // Overrides.
         c.assume_valid = Some("off".into());
         assert!(build_args(&c, mainnet).contains(&"--noassumevalid".to_string()));
@@ -3055,14 +3304,15 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         let header = "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
                       transport_preference = \"tcponly\"\n";
         let rpc = "\n[rpc_auth]\nrequired = true\nusername = \"commons\"\npassword = \"p4ss\\\"w\\\\rd\"\n";
+        let modules = "\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\n";
 
-        // Nothing configured: the header and the one key the node insists on.
-        assert_eq!(node_config_toml(None, None), header);
+        // Nothing configured: the header, the one key the node insists on, and the console modules folder.
+        assert_eq!(node_config_toml(None, None), format!("{header}{modules}"));
         // A login only.
-        assert_eq!(node_config_toml(Some(&login()), None), format!("{header}{rpc}"));
+        assert_eq!(node_config_toml(Some(&login()), None), format!("{header}{rpc}{modules}"));
         // Pruning only: every key is there and N is substituted in all three places.
         let p = node_config_toml(None, Some(5000));
-        assert_eq!(p, format!("{header}{}", pruning_block(5000)));
+        assert_eq!(p, format!("{header}{}{modules}", pruning_block(5000)));
         assert!(!p.contains("rpc_auth"));
         for key in [
             "auto_prune = true",
@@ -3082,7 +3332,7 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         assert_eq!(p.matches("5000").count(), 3, "N appears in min_blocks_to_keep, prune_window_size and min_recent_blocks");
         // Both: login first, then pruning; top-level keys stay above every table.
         let both = node_config_toml(Some(&login()), Some(288));
-        assert_eq!(both, format!("{header}{rpc}{}", pruning_block(288)));
+        assert_eq!(both, format!("{header}{rpc}{}{modules}", pruning_block(288)));
         assert!(both.find("transport_preference").unwrap() < both.find("[rpc_auth]").unwrap());
         assert!(both.find("[rpc_auth]").unwrap() < both.find("[storage.pruning]").unwrap());
         assert!(both.find("[storage.pruning]\n").unwrap() < both.find("[storage.pruning.mode]").unwrap());
@@ -3100,11 +3350,13 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
     fn the_generated_config_parses_to_the_tables_the_node_reads() {
         let parse = |t: &str| t.parse::<toml::Table>().unwrap_or_else(|e| panic!("not TOML: {e}\n{t}"));
 
-        // Nothing configured: one top-level key and no tables.
+        // Nothing configured: the transport key and the console modules folder.
         let t = parse(&node_config_toml(None, None));
         assert_eq!(t.get("transport_preference").and_then(|v| v.as_str()), Some("tcponly"));
         assert!(t.get("rpc_auth").is_none() && t.get("storage").is_none());
-        assert_eq!(t.len(), 1);
+        assert_eq!(t["modules"]["modules_dir"].as_str(), Some("../../modules"));
+        assert_eq!(t["modules"]["allow_unsigned_modules"].as_bool(), Some(true));
+        assert_eq!(t.len(), 2);
 
         // A login only: the password survives its escapes.
         let t = parse(&node_config_toml(Some(&login()), None));
@@ -3150,16 +3402,40 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
             tor_proxy: Some("socks5h://127.0.0.1:9050".into()),
             self_advertise: Some(false),
             modules_disabled: vec!["blvm-stratum-v2".into()],
+            ..NodeConfigExtras::default()
         };
         let t = parse(&node_config_toml_with_extras(Some(&login()), None, &extras));
         assert_eq!(t["listen"].as_bool(), Some(false));
         assert_eq!(t["max_peers"].as_integer(), Some(24));
         assert_eq!(t["enable_self_advertisement"].as_bool(), Some(false));
         assert_eq!(t["network"]["http_proxy"].as_str(), Some("socks5h://127.0.0.1:9050"));
+        assert_eq!(t["modules"]["modules_dir"].as_str(), Some("../../modules"));
+        assert_eq!(t["modules"]["allow_unsigned_modules"].as_bool(), Some(true));
         assert_eq!(
             t["modules"]["disabled_modules"].as_array().unwrap()[0].as_str(),
             Some("blvm-stratum-v2")
         );
+
+        let shipped = "profile = \"from-release\"\nlisten = false\ncustom_release_key = 7\n\n[rpc_auth]\nrequired = true\n\n[modules]\nenabled = false\n\n[storage]\nauto_migrate_core = false\n";
+        let extras = NodeConfigExtras {
+            profile_document: Some(shipped.into()),
+            ..NodeConfigExtras::default()
+        };
+        let t = parse(&node_config_toml_with_extras(Some(&login()), Some(288), &extras));
+        assert_eq!(t["profile"].as_str(), Some("from-release"));
+        assert_eq!(t["listen"].as_bool(), Some(false));
+        assert_eq!(t["custom_release_key"].as_integer(), Some(7), "keys from the shipped document stay");
+        assert_eq!(t["modules"]["enabled"].as_bool(), Some(false));
+        assert_eq!(t["rpc_auth"]["username"].as_str(), Some("commons"));
+        assert_eq!(t["storage"]["auto_migrate_core"].as_bool(), Some(false));
+        assert_eq!(t["storage"]["pruning"]["min_blocks_to_keep"].as_integer(), Some(288));
+        assert!(profile_listen_loopback(shipped));
+        assert!(profile_forbids_proxy(shipped));
+        assert!(!profile_rpc_loopback(shipped), "this fixture has no rpc_addr");
+        assert!(!profile_has_assume_valid(shipped));
+        let bound = "profile = \"from-release\"\nlisten_addr = \"127.0.0.1:8333\"\nrpc_addr = \"127.0.0.1:8332\"\n";
+        assert!(profile_listen_loopback(bound));
+        assert!(profile_rpc_loopback(bound));
     }
 
     #[test]

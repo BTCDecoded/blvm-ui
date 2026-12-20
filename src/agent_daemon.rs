@@ -173,6 +173,9 @@ impl Daemon {
                 tor_proxy: d.tor_proxy.clone(),
                 self_advertise: d.self_advertise,
                 modules_disabled: d.modules_disabled.clone(),
+                minimal: crate::releases::normalize_variant(d.node_variant.as_deref())
+                    == crate::releases::VARIANT_MINIMAL,
+                profile_document: None,
             },
         }
     }

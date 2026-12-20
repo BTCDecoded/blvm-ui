@@ -27,9 +27,8 @@
 //   modules            Stratum V2 installed (Mining appears in the sidebar), ZMQ installed but off   (MOCK-ONLY routes)
 //
 // Host parity. /api/node/releases, /api/node/install (GET job, POST start) and /api/node/update exist in every
-// managed scenario. Routes the Rust host does not have yet (/api/modules*; U5) exist in the mock ONLY in the scenarios
-// marked MOCK-ONLY above (or with &future=1). In every other scenario they answer a JSON 404 like the real host, and
-// modules_pages is the host's empty list (nothing can be installed yet).
+// managed scenario. The mock serves /api/modules* in the `modules` scenario (or with &future=1). Other scenarios
+// keep the older empty-modules answers: those routes return JSON 404, and modules_pages is empty.
 //
 // Control (used by the screenshot script and for hand-testing):
 //   GET /__mock?scenario=ibd&live=0    switch scenario, freeze or unfreeze

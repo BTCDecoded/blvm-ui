@@ -5,6 +5,16 @@ DATA_DIR="/data"
 CONFIG_FILE="${DATA_DIR}/start9/config.yaml"
 mkdir -p "${DATA_DIR}/start9"
 
+# StartOS reads `.backupignore` from the mounted volume. Skip each network's chain
+# data folder so backups keep console.json, blvm.toml, installed node records, and logs.
+cat > "${DATA_DIR}/.backupignore" <<'EOF'
+networks/mainnet/data
+networks/testnet4/data
+networks/testnet/data
+networks/signet/data
+networks/regtest/data
+EOF
+
 yaml_val() {
   local key="$1"
   local default="${2:-}"

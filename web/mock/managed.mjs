@@ -361,7 +361,7 @@ export function createManaged(chain) {
   // ---- modules (design E, L) --------------------------------------------
   const entry = (name) => INDEX.find((e) => e.name === name);
   function modulePages() {
-    // The host has no module store yet (U5), so it sends an empty list: nothing installed, no module pages.
+    // Older mock scenarios send an empty list: nothing installed, no module pages.
     if (!mg.future) return [];
     const out = [];
     for (const m of mg.installed) {
@@ -796,7 +796,7 @@ export function createManaged(chain) {
       json(res, { message: "", error: null, ...r, status: chain.snapshot() });
       return true;
     }
-    // MOCK-ONLY routes (modules, U5): the Rust host does not have them yet, so outside the scenarios that opt in they are a JSON 404.
+    // Module routes stay off unless the `modules` scenario or future=1 turns them on.
     // /api/node/releases|install|update exist in every managed scenario (the host implements them with U4).
     const future = /^\/api\/modules(\/(install|enable|disable|remove))?$/.test(p);
     if (future && !mg.future) {

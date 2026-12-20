@@ -29,10 +29,11 @@ stack ([BLVM](https://github.com/BTCDecoded/blvm)).
 Node, Bitcoin Knots, or BLVM. It talks to it over the usual JSON-RPC and shows sync, peers, disk and blocks. It can also
 add or ban peers and, for a node it finds on this computer, stop and start it. This is the default.
 
-**Managed: the console runs a BLVM node for you.** You pick a network, the console downloads the official BLVM release,
-checks it against the release's published checksum (releases are not signed yet), and starts it. It keeps every network's data in its own folder, shows the
+**Managed: the console runs a BLVM node for you.** You pick a network and either **BLVM (Standard)** or **BLVM Minimal**
+(the hardened reduced-surface build), the console downloads that official release, checks it against the release's
+published checksum (releases are not signed yet), and starts it. It keeps every network's data in its own folder, shows the
 node's log, switches networks for you, and installs node updates when you click. A short setup walks you through it the
-first time.
+first time. BLVM Minimal becomes downloadable when a final `BTCDecoded/blvm` release publishes the `blvm-minimal-*` archives.
 
 You can change your mind later: Settings has **Use a managed node** (from standalone) and **Run setup again**.
 
@@ -54,9 +55,9 @@ you finish it.
    summary's *Disk needed* and the low-disk warning then use the pruned estimate (the newest N blocks at the network's
    average block size, plus a fixed allowance for the UTXO set and indexes: about 12 GB on Mainnet, 2 GB on the other
    networks; labelled approximate) instead of the full-chain size. See [Pruning](#pruning).
-5. **Get the node.** Only shown when there is no node program on disk yet. It shows the latest official release and its
-   size; *Download* fetches it, checks it against the release's published checksum, runs it once to see that it works on this
-   computer, and installs it.
+5. **Get the node.** Only shown when there is no node program on disk yet. It shows the latest official release, the
+   Standard or Minimal variant, and its size; *Download* fetches it, checks it against the release's published checksum,
+   runs it once to see that it works on this computer, and installs it.
 6. **Storage and options** (desktop). Where the data goes, whether to start the node now, and whether to stop it when
    the console quits.
 7. **Modules.** Optional add-ons (Stratum V2, Commons Pool, DATUM, Miniscript, ZeroMQ, Address Index, Selective Sync, Governance) that can be installed and toggled from Settings → Modules.
@@ -163,10 +164,10 @@ What you see depends on the mode.
   node reads the setting at start, so while it runs the card says *Applies at the next start* and offers *Restart now*.
 * **Updates.** Installed version, latest release, and *Update to vX* when a newer one exists. The update downloads,
   checks, tests the new program, installs it, restarts the node, and **puts the old program back by itself** if the new
-  one does not come up. On Linux only (see below). When updates are turned off, or left to an app store (`BLVM_UI_UPDATES`), the card says
+  one does not come up. When updates are turned off, or left to an app store (`BLVM_UI_UPDATES`), the card says
   so.
 * **Modules.** Add-ons that run next to the node (`/api/modules*`). Install, enable/disable, or remove modules; Mining appears in the sidebar with live difficulty, network hashrate, module status, and reload controls once a mining module is installed and on.
-* **Console.** *Show the Logs page* (off by default; `show_logs` in `console.json`, with text search, level filtering, and download), *Download diagnostics* (redacted settings, status, and recent logs via `/api/diagnostics`), and *Check for console updates* (`/api/console/release`). Part of the sidebar rules: Home, Network,
+* **Console.** *Show the Logs page* (off by default; `show_logs` in `console.json`, with text search, level filtering, and download), *Download diagnostics* (redacted settings, status, and recent logs via `/api/diagnostics`), *Check for console updates* (`/api/console/release`), and *Update the console* (`POST /api/console/update`) when this install can replace itself. System packages, containers, and store installs say why self-update is off. Part of the sidebar rules: Home, Network,
   Settings are always there, Logs when the switch is on, and a module's page (Mining) when that module is installed and on.
   Insights also includes a **Mempool & Fees** card (`getmempoolinfo` + `estimatesmartfee`), and clicking any block tile on the **Latest Blocks** rail opens an inline **Block Inspector** (`/api/block`).
 * **About.** Chain, node RPC, versions, uptime, and a per-network **Storage** list with free disk and the data folder.
@@ -217,6 +218,11 @@ wired to it yet.
 The console does **not** die when the node dies. It keeps the last known numbers, dims them, and offers a manual connect
 field.
 
+## Start9
+
+Local StartOS 0.3.5 packaging lives in [`deploy/start9/`](deploy/start9/). It is for sideloading and testing; it has not
+been submitted to the Start9 Community Registry. See that directory's README to build and verify `blvm-ui.s9pk`.
+
 ## Umbrel
 
 Commons Node is in the **Bitcoin Commons community app store**:
@@ -265,17 +271,17 @@ The desktop console is the same program, run on your own computer, in standalone
   (`blvm-ui-vX.Y.Z-linux-x86_64.tar.gz` or `blvm-ui-vX.Y.Z-linux-aarch64.tar.gz`), a standalone binary, or a native
   Linux package (`.deb`, `.rpm`, or Arch `.pkg.tar.gz`) from
   [GitHub Releases](https://github.com/BTCDecoded/blvm-ui/releases) and verify it against `checksums.sha256`.
-  A desktop bundle contains `blvm-ui-next`, the built page (`web/`), and `geo/zone.tab`; in managed mode the console
+  A desktop bundle contains `blvm-ui-next`, the built page (`web/`), `geo/zone.tab`, and `geo/dbip-country-lite.mmdb`; in managed mode the console
   downloads the official node release on first setup (or uses a `blvm` binary next to it with `blvm-bundle.toml`). The
   official node binary needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13).
 * **macOS: standalone only, for now.** Prebuilt macOS release archives are not built in CI yet (build from source
   below). There is no official macOS node binary to download yet, so run your own node and point the console at it. (If
   you built a node yourself you can still use managed mode with `BLVM_UI_NODE_BIN=/path/to/blvm`; the installer and
   updates stay off.)
-* **Windows (x86_64):** download `blvm-ui-vX.Y.Z-windows-x86_64.zip` (or `blvm-ui-next-X.Y.Z-windows-x86_64.exe`) from
-  [GitHub Releases](https://github.com/BTCDecoded/blvm-ui/releases) and verify it against `checksums.sha256`. The page
-  and the console work and can watch a node over JSON-RPC. Starting, stopping and adopting a node from the console is
-  built for Unix only (the Windows build has no signal handling for it), so managed process control does not work there.
+* **Windows (x86_64): standalone or managed.** Download `blvm-ui-vX.Y.Z-windows-x86_64.zip` (or
+  `blvm-ui-next-X.Y.Z-windows-x86_64.exe`) from
+  [GitHub Releases](https://github.com/BTCDecoded/blvm-ui/releases) and verify it against `checksums.sha256`. The
+  console can watch a node over JSON-RPC, or download and run the official Windows `blvm.exe` in managed mode.
 
 To run it in managed mode with your own data folder:
 
@@ -370,7 +376,7 @@ cargo build --release --target aarch64-unknown-linux-gnu  # Linux ARM64
 
 | Piece | Linux (incl. Docker) | macOS / other Unix | Windows |
 |---|---|---|---|
-| Find / stop / restart the node | reads `/proc` (no `lsof`/`ps` needed), falls back to them | `lsof` + `ps` | not supported |
+| Find / stop / restart the node | reads `/proc` (no `lsof`/`ps` needed), falls back to them | `lsof` + `ps` | `netstat` + `tasklist` + PowerShell CIM |
 | Block history file | `$XDG_STATE_HOME` or `~/.local/state/blvm-ui-next` | `~/Library/Application Support/blvm-ui-next` | `%APPDATA%\blvm-ui-next` |
 | Time zone for the "You!" dot | `TZ`, `/etc/localtime`, `/etc/timezone` | `TZ`, `/etc/localtime` | `TZ` |
 
@@ -795,8 +801,8 @@ measured every 60 s), `has_data` (chain files exist, beyond the node's empty mod
 ### Installing and updating the node
 
 In managed mode the console can download the official node from the GitHub releases of `BTCDecoded/blvm` (Linux x86_64
-and aarch64 only: there is no macOS or Windows build, and the program needs glibc 2.39 or newer, i.e. Ubuntu 24.04 or
-Debian 13). The release list comes from `api.github.com` (no token, cached ten minutes in memory and in `releases.json`,
+and aarch64, and Windows x86_64; there is no macOS build. The Linux program needs glibc 2.39 or newer, i.e. Ubuntu 24.04 or
+Debian 13). Setup can install either **BLVM (Standard)** or **BLVM Minimal**. The release list comes from `api.github.com` (no token, cached ten minutes in memory and in `releases.json`,
 the last answer is used when GitHub cannot be reached). `POST /api/node/install` (the first install, any channel) and
 `POST /api/node/update` (a newer release; follows the `updates` channel) run one job at a time:
 

@@ -482,6 +482,7 @@ impl Ctx {
         } else {
             staged_download
         };
+        let staged_profile = find_profile_document(&stage);
 
         // ---- test
         self.set("test");
@@ -505,7 +506,16 @@ impl Ctx {
                 ));
             }
         }
-        let swap = install_files(&self.root, &self.tag, &self.variant, &name, &sha, &staged).map_err(Fail::plain)?;
+        let swap = install_files(
+            &self.root,
+            &self.tag,
+            &self.variant,
+            &name,
+            &sha,
+            &staged,
+            staged_profile.as_deref(),
+        )
+        .map_err(Fail::plain)?;
         {
             let mut g = self.state.write().await;
             g.console.settings.node_variant = Some(self.variant.clone());
@@ -972,6 +982,29 @@ fn extract_archive_binary(archive: &Path, stage_dir: &Path, variant: &str, platf
     Err(format!("Archive {name} did not contain {want}."))
 }
 
+/// A release archive may ship the profile document the node must be started with.
+fn find_profile_document(stage_dir: &Path) -> Option<PathBuf> {
+    let mut stack = vec![stage_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if p.extension().and_then(|e| e.to_str()) != Some("toml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            if text.lines().any(|l| l.trim_start().starts_with("profile")) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 // ---- files ---------------------------------------------------------------------------------------
 
 #[cfg(unix)]
@@ -1005,7 +1038,15 @@ fn versioned_bin_name(variant: &str, tag: &str) -> String {
 }
 
 /// Move the staged program into `bin/`, swap `bin/blvm` (or `bin/blvm.exe`) to it, write the record, prune old versions.
-fn install_files(root: &Path, tag: &str, variant: &str, asset: &str, sha: &str, staged: &Path) -> Result<Swap, String> {
+fn install_files(
+    root: &Path,
+    tag: &str,
+    variant: &str,
+    asset: &str,
+    sha: &str,
+    staged: &Path,
+    profile: Option<&Path>,
+) -> Result<Swap, String> {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| format!("Cannot create {}: {e}", bin.display()))?;
     let link_name = crate::settings::NODE_BIN_NAME;
@@ -1017,6 +1058,18 @@ fn install_files(root: &Path, tag: &str, variant: &str, asset: &str, sha: &str, 
         let _ = std::fs::remove_file(&dst_versioned);
     }
     std::fs::rename(staged, &dst_versioned).map_err(|e| format!("Cannot place the new program: {e}"))?;
+    let sidecar = crate::agent::profile_sidecar(&dst_versioned);
+    if let Some(profile) = profile {
+        std::fs::copy(profile, &sidecar).map_err(|e| format!("Cannot keep the profile document: {e}"))?;
+        std::fs::copy(
+            profile,
+            crate::agent::profile_sidecar(&bin.join(crate::settings::NODE_BIN_NAME)),
+        )
+        .map_err(|e| format!("Cannot keep the profile document: {e}"))?;
+    } else {
+        let _ = std::fs::remove_file(&sidecar);
+        let _ = std::fs::remove_file(crate::agent::profile_sidecar(&bin.join(crate::settings::NODE_BIN_NAME)));
+    }
     crate::fsutil::sync_dir(&bin).map_err(|e| format!("Cannot place the new program: {e}"))?;
 
     let link = bin.join(link_name);
@@ -1064,7 +1117,9 @@ fn prune(bin: &Path, current: &InstalledRecord, swap: &Swap) {
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let is_versioned = name.starts_with("blvm-v") || name.starts_with("blvm-minimal-v");
-        if is_versioned && !keep.contains(&name) && e.file_type().is_ok_and(|t| t.is_file()) {
+        let sidecar_for = name.strip_suffix(".profile.toml");
+        let keep_sidecar = sidecar_for.is_some_and(|bin| keep.iter().any(|k| k == bin));
+        if is_versioned && !keep.contains(&name) && !keep_sidecar && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -1086,7 +1141,26 @@ fn restore_files(root: &Path, swap: &Swap) -> Result<(), String> {
             let _ = std::fs::remove_file(releases::installed_path(root));
         }
     }
+    restore_profile_sidecar(&bin, swap);
     Ok(())
+}
+
+/// Put `bin/blvm.profile.toml` back to the profile that shipped with the restored program.
+fn restore_profile_sidecar(bin: &Path, swap: &Swap) {
+    let link_sidecar = crate::agent::profile_sidecar(&bin.join(crate::settings::NODE_BIN_NAME));
+    let source = swap.prev_record.as_ref().and_then(|r| {
+        let versioned = bin.join(versioned_bin_name(r.variant_id(), &r.tag));
+        let sidecar = crate::agent::profile_sidecar(&versioned);
+        sidecar.is_file().then_some(sidecar)
+    });
+    match source {
+        Some(src) => {
+            let _ = std::fs::copy(&src, &link_sidecar);
+        }
+        None => {
+            let _ = std::fs::remove_file(&link_sidecar);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2190,7 +2264,7 @@ mod tests {
         std::fs::write(&staged, script(VER, None)).unwrap();
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
         let before = crate::fsutil::sync_count();
-        install_files(&root, "v0.1.60", releases::VARIANT_STANDARD, "blvm-0.1.60-linux-x86_64", &"ab".repeat(32), &staged).unwrap();
+        install_files(&root, "v0.1.60", releases::VARIANT_STANDARD, "blvm-0.1.60-linux-x86_64", &"ab".repeat(32), &staged, None).unwrap();
         // bin/ after the rename, bin/ after the link swap, then installed.json (file + folder).
         assert!(crate::fsutil::sync_count() >= before + 4, "only {} flushes", crate::fsutil::sync_count() - before);
         assert!(root.join("bin/blvm").exists());

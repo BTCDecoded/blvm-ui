@@ -18,7 +18,7 @@ cd deploy/start9
 make
 ```
 
-This builds `blvm-ui.s9pk` from `ghcr.io/btcdecoded/blvm-ui:<version>`, bundles the StartOS Deno procedures (`getConfig`, `setConfig`, `healthChecks`, `properties`, `migrations`), and runs `start-sdk verify s9pk blvm-ui.s9pk`.
+This builds `docker-images/x86_64.tar` and `docker-images/aarch64.tar` from `ghcr.io/btcdecoded/blvm-ui:<version>`, bundles the StartOS Deno procedures (`getConfig`, `setConfig`, `healthChecks`, `properties`, `migrations`), packs `blvm-ui.s9pk`, and runs `start-sdk verify s9pk blvm-ui.s9pk`.
 
 ## Sideload onto a StartOS Server
 

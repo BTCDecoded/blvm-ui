@@ -60,6 +60,8 @@ pub struct Desired {
     pub self_advertise: Option<bool>,
     /// Module names disabled by the operator (written under `[modules] disabled_modules`).
     pub modules_disabled: Vec<String>,
+    /// `"blvm"` or `"blvm-minimal"`. The agent writes the matching `blvm.toml`.
+    pub node_variant: Option<String>,
 }
 
 impl Default for Desired {
@@ -82,6 +84,7 @@ impl Default for Desired {
             tor_proxy: None,
             self_advertise: None,
             modules_disabled: Vec::new(),
+            node_variant: None,
         }
     }
 }
