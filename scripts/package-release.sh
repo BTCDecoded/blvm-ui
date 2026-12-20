@@ -177,7 +177,8 @@ populate_linux_tree() {
     "${root}/usr/share/blvm-ui/geo" \
     "${root}/usr/share/doc/blvm-ui" \
     "${root}/usr/share/licenses/blvm-ui" \
-    "${root}/usr/lib/systemd/system"
+    "${root}/usr/lib/systemd/system" \
+    "${root}/usr/lib/sysusers.d"
   cp -f "${bin_src}" "${root}/usr/bin/blvm-ui-next"
   chmod 755 "${root}/usr/bin/blvm-ui-next"
   cp -a "${WEB_DIST}/." "${root}/usr/share/blvm-ui/web/"
@@ -189,6 +190,8 @@ populate_linux_tree() {
   cp -f "${REPO_ROOT}/README.md" "${root}/usr/share/doc/blvm-ui/README.md"
   cp -f "${REPO_ROOT}/LICENSE" "${root}/usr/share/licenses/blvm-ui/LICENSE"
   write_packaged_service "${root}/usr/lib/systemd/system/blvm-ui.service"
+  cp -f "${REPO_ROOT}/deploy/blvm-ui.sysusers" "${root}/usr/lib/sysusers.d/blvm-ui.conf"
+  chmod 644 "${root}/usr/lib/sysusers.d/blvm-ui.conf"
 }
 
 # 3. Debian packages (.deb)
@@ -198,6 +201,9 @@ build_deb() {
   local pkg_dir="${WORK_DIR}/deb-${deb_arch}"
   mkdir -p "${pkg_dir}/DEBIAN"
   populate_linux_tree "${pkg_dir}" "${bin_src}"
+  cp -f "${REPO_ROOT}/deploy/debian/postinst" "${pkg_dir}/DEBIAN/postinst"
+  cp -f "${REPO_ROOT}/deploy/debian/postrm" "${pkg_dir}/DEBIAN/postrm"
+  chmod 755 "${pkg_dir}/DEBIAN/postinst" "${pkg_dir}/DEBIAN/postrm"
   cat > "${pkg_dir}/DEBIAN/control" <<EOF
 Package: blvm-ui
 Version: ${VERSION}
@@ -226,8 +232,30 @@ build_arch() {
   local bin_src="$2"
   local pkg_dir="${WORK_DIR}/arch-${arch}"
   populate_linux_tree "${pkg_dir}" "${bin_src}"
+  cp -f "${REPO_ROOT}/deploy/blvm-ui.install" "${pkg_dir}/.INSTALL"
+  chmod 644 "${pkg_dir}/.INSTALL"
+  # pacman rejects hyphens in pkgver, so 0.2.8-rc.1 becomes 0.2.8.rc.1-1.
+  local pkgver_arch="${VERSION//-/.}-1"
+  local pkg_size
+  pkg_size="$(du -sb "${pkg_dir}" | awk '{print $1}')"
+  cat > "${pkg_dir}/.PKGINFO" <<EOF
+pkgname = blvm-ui
+pkgbase = blvm-ui
+pkgver = ${pkgver_arch}
+pkgdesc = Commons Node - operator console for Bitcoin Commons nodes
+url = https://btcdecoded.org
+builddate = $(date +%s)
+packager = Bitcoin Commons Team <team@btcdecoded.org>
+size = ${pkg_size}
+arch = ${arch}
+license = MIT
+EOF
+  chmod 644 "${pkg_dir}/.PKGINFO"
   local out="${OUT_DIR}/blvm-ui-${VERSION}-${arch}.pkg.tar.gz"
-  tar --owner=0 --group=0 -czf "${out}" -C "${pkg_dir}" .
+  tar --owner=0 --group=0 -czf "${out}" -C "${pkg_dir}" .PKGINFO .INSTALL usr
+  if command -v pacman >/dev/null 2>&1; then
+    pacman -Qp "${out}" >/dev/null
+  fi
   echo "Created ${out}"
 }
 
@@ -264,12 +292,26 @@ its web frontend under /usr/share/blvm-ui/web, and blvm-ui.service (disabled).
 %install
 cp -a "${stage}/." "%{buildroot}/"
 
+%post
+if command -v systemd-sysusers >/dev/null 2>&1; then
+  systemd-sysusers blvm-ui.conf >/dev/null 2>&1 || systemd-sysusers /usr/lib/sysusers.d/blvm-ui.conf >/dev/null 2>&1 || true
+fi
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+%postun
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
 %files
 /usr/bin/blvm-ui-next
 /usr/share/blvm-ui
 /usr/share/doc/blvm-ui/README.md
 /usr/share/licenses/blvm-ui/LICENSE
 /usr/lib/systemd/system/blvm-ui.service
+/usr/lib/sysusers.d/blvm-ui.conf
 EOF
 
   rpmbuild \

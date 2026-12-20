@@ -12,6 +12,8 @@ Type=simple
 User=blvm
 Group=blvm
 WorkingDirectory=/var/lib/blvm-ui
+StateDirectory=blvm-ui
+StateDirectoryMode=0750
 Environment=BLVM_UI_LISTEN=127.0.0.1:3849
 Environment=BLVM_UI_MODE=managed
 Environment=BLVM_UI_STATE_DIR=/var/lib/blvm-ui

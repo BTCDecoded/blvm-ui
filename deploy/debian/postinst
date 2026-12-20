@@ -1,0 +1,19 @@
+#!/bin/sh
+# Create the blvm account and reload systemd. Do not enable or start the unit.
+set -e
+
+case "${1:-configure}" in
+  configure|1|2) ;;
+  *) exit 0 ;;
+esac
+
+if command -v systemd-sysusers >/dev/null 2>&1; then
+  systemd-sysusers blvm-ui.conf >/dev/null 2>&1 || \
+    systemd-sysusers /usr/lib/sysusers.d/blvm-ui.conf >/dev/null 2>&1 || true
+fi
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+exit 0
