@@ -798,7 +798,7 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         })
         .await;
         let toml = std::fs::read_to_string(networks::dir(&e.root, networks::by_id("regtest").unwrap()).join("blvm.toml")).unwrap();
-        assert!(toml.contains("min_blocks_to_keep = 1000"), "pruning too: {toml}");
+        assert!(toml.contains("keep_blocks = 1000"), "pruning too: {toml}");
 
         // A further change, then Restart: the same write bumps restart_id and the node is replaced.
         let mut cfg = web.config();

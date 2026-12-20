@@ -2372,7 +2372,7 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
 // ---- Mining (/api/mining) -------------------------------------------------------------------
 
 pub async fn mining_json(state: &Shared) -> Value {
-    let (rpc_addr, connected, root, disabled, loaded_cached) = {
+    let (rpc_addr, connected, root, disabled, loaded_cached, snapshot_chain) = {
         let g = state.read().await;
         (
             g.rpc_addr.clone(),
@@ -2380,6 +2380,7 @@ pub async fn mining_json(state: &Shared) -> Value {
             g.console.eff.data_root.clone(),
             g.console.settings.modules_disabled.clone(),
             g.loaded_modules.clone(),
+            g.snapshot.network.clone(),
         )
     };
     let (mining_info, live_loaded) = if connected {
@@ -2433,7 +2434,13 @@ pub async fn mining_json(state: &Shared) -> Value {
         "difficulty": mining_info.as_ref().and_then(|v| v.get("difficulty")).and_then(Value::as_f64),
         "network_hashps": mining_info.as_ref().and_then(|v| v.get("networkhashps")).and_then(Value::as_f64),
         "pooled_tx": mining_info.as_ref().and_then(|v| v.get("pooledtx")).and_then(Value::as_u64),
-        "chain": mining_info.as_ref().and_then(|v| v.get("chain")).and_then(Value::as_str),
+        // `getblockchaininfo.chain` (the snapshot) names signet and testnet4. The
+        // current node's `getmininginfo.chain` maps those networks to "main".
+        "chain": if snapshot_chain.is_empty() || snapshot_chain == "—" {
+            mining_info.as_ref().and_then(|v| v.get("chain")).and_then(Value::as_str).map(str::to_string)
+        } else {
+            Some(snapshot_chain)
+        },
         "modules": mining_modules,
     })
 }
@@ -3299,7 +3306,7 @@ mod tests {
         }
         let file = f.dir.join("root/networks/regtest/blvm.toml");
         let toml = std::fs::read_to_string(&file).unwrap();
-        assert!(toml.contains("[storage.pruning]\nauto_prune = true\n") && toml.contains("min_recent_blocks = 300\n"), "{toml}");
+        assert!(toml.contains("[storage.pruning]\nmode = \"normal\"\n") && toml.contains("keep_blocks = 300\n"), "{toml}");
         assert!(toml.contains("[rpc_auth]\nrequired = true"), "the generated login is there too: {toml}");
         let log: String = agent.logs(None, 200).into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
         assert!(log.contains("--config ./blvm.toml"), "{log}");
