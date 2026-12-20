@@ -188,6 +188,7 @@
 
   // ---- "Get the node" (download, check, test, install) -----------------------------------------------
   let rel = $state<ReleaseInfo | null>(null);
+  let selectedVariant = $state<"blvm" | "blvm-minimal">("blvm");
   let relState = $state<"idle" | "loading" | "ready" | "missing" | "error">("idle");
   let relErr = $state("");
   let job = $state<InstallJob | null>(null);
@@ -241,11 +242,12 @@
     timer = setInterval(pollOnce, 700);
   }
 
-  async function loadRelease(force = false) {
+  async function loadRelease(force = false, variant: "blvm" | "blvm-minimal" = selectedVariant) {
     relState = "loading";
     relErr = "";
     try {
-      rel = await getReleases(force);
+      rel = await getReleases(force, variant);
+      selectedVariant = rel.variant ?? variant;
       relState = "ready";
       // A job already running (the page was reloaded mid-download) is picked up again.
       try {
@@ -265,6 +267,12 @@
     }
   }
 
+  function pickVariant(v: "blvm" | "blvm-minimal") {
+    if (v === selectedVariant || running) return;
+    selectedVariant = v;
+    void loadRelease(false, v);
+  }
+
   $effect(() => {
     if (cur === "get" && relState === "idle") void loadRelease();
   });
@@ -277,7 +285,7 @@
     getErr = "";
     const tag = rel.latest.tag;
     try {
-      const d = await installNode(tag, force);
+      const d = await installNode(tag, force, selectedVariant);
       if (d.ok === false) throw new Error(d.error || "The download could not start.");
       began = true;
       job = normalizeJob({ phase: "download", tag, total: rel.asset?.size ?? 0, ...(d.job ?? {}) });
@@ -600,7 +608,7 @@
         {:else if unsupported}
           <p class="ui-lead max-w-2xl">
             There is no official node program for this computer yet. The console can install one on Linux (x86_64 and
-            aarch64).
+            aarch64) and Windows (x86_64).
           </p>
           <p class="ui-note mt-3">
             You can finish setup without a node and connect to one you run yourself. After setup, open Settings and
@@ -639,9 +647,27 @@
             </p>
           {:else}
             <p class="ui-lead max-w-2xl">
-              This {external ? "app" : "computer"} has no node program yet. The console downloads the official release for
-              you and checks it before using it.
+              This {external ? "app" : "computer"} has no node program yet. Choose which official BLVM build to download
+              and verify before using it.
             </p>
+            {#if rel?.variants && rel.variants.length > 0}
+              <div class="choices two mt-3">
+                {#each rel.variants as v (v.id)}
+                  <button
+                    type="button"
+                    class="choice {selectedVariant === v.id ? 'is-on' : ''}"
+                    aria-pressed={selectedVariant === v.id}
+                    onclick={() => pickVariant(v.id)}
+                  >
+                    <span class="choice-name">{v.title}</span>
+                    <span class="choice-text">{v.description}</span>
+                    <span class="choice-meta">
+                      {v.available && v.asset ? mbText(v.asset.size) : "Not in this release yet"}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
             <dl class="kv sum">
               <div><dt>Latest release</dt><dd>{withV(rel!.latest!.tag)}</dd></div>
               {#if rel!.asset}<div><dt>Download size</dt><dd>{mbText(rel!.asset.size)}</dd></div>{/if}

@@ -5,11 +5,14 @@ import {
   type BlockInfo,
   type ConsoleReleaseInfo,
   type ConsoleSettings,
+  type ConsoleUpdateResponse,
   type LogsResponse,
   type MiningStatus,
   type ModuleAction,
   type ModulesResponse,
   type NetworkId,
+  type NodeVariant,
+  type NodeVariantOption,
   type NetworkPreview,
   type NetworkSwitchResponse,
   type NodeAction,
@@ -182,11 +185,38 @@ export function normalizeReleases(j: Record<string, unknown>): ReleaseInfo {
   const lat = obj(j.latest);
   const ass = obj(j.asset);
   const ch = j.channel === "self" || j.channel === "store" || j.channel === "off" ? j.channel : undefined;
+  const variant: NodeVariant = j.variant === "blvm-minimal" ? "blvm-minimal" : "blvm";
+  const variants: NodeVariantOption[] | undefined = Array.isArray(j.variants)
+    ? j.variants
+        .map((item) => {
+          const o = obj(item);
+          if (!o) return null;
+          const id: NodeVariant = o.id === "blvm-minimal" ? "blvm-minimal" : "blvm";
+          const oa = obj(o.asset);
+          return {
+            id,
+            title: str(o.title) ?? (id === "blvm-minimal" ? "BLVM Minimal" : "BLVM (Standard)"),
+            description: str(o.description) ?? "",
+            available: o.available === true,
+            asset: oa && str(oa.name) ? { name: str(oa.name)!, size: nn(oa.size) ?? 0, platform: str(oa.platform) ?? "" } : null,
+          };
+        })
+        .filter((x): x is NodeVariantOption => x !== null)
+    : undefined;
   return {
-    installed: inst && str(inst.tag) ? { tag: str(inst.tag)!, installed_at: nn(inst.installed_at) } : null,
+    installed:
+      inst && str(inst.tag)
+        ? {
+            tag: str(inst.tag)!,
+            installed_at: nn(inst.installed_at),
+            variant: inst.variant === "blvm-minimal" ? "blvm-minimal" : "blvm",
+          }
+        : null,
     latest: lat && str(lat.tag) ? { tag: str(lat.tag)!, published_at: nn(lat.published_at), notes_url: str(lat.notes_url) } : null,
     asset: ass && str(ass.name) ? { name: str(ass.name)!, size: nn(ass.size) ?? 0, platform: str(ass.platform) ?? "" } : null,
     platform: str(j.platform) ?? "unsupported",
+    variant,
+    ...(variants ? { variants } : {}),
     can_install: j.can_install === true,
     reason: str(j.reason),
     available: j.available === true,
@@ -200,27 +230,34 @@ export function normalizeReleases(j: Record<string, unknown>): ReleaseInfo {
 }
 
 /** GET /api/node/releases. A host without the route (404, or 200 with a page / `{}`) is "missing" (isMissing). */
-export const getReleases = async (force = false): Promise<ReleaseInfo> =>
-  normalizeReleases(
+export const getReleases = async (force = false, variant?: NodeVariant): Promise<ReleaseInfo> => {
+  const params = new URLSearchParams();
+  if (force) params.set("force", "1");
+  if (variant) params.set("variant", variant);
+  const qs = params.toString();
+  return normalizeReleases(
     await getShaped<Record<string, unknown>>(
-      // `force=1` skips the host's cache (it keeps a failed check for a minute): used by "Try again".
-      force ? "/api/node/releases?force=1" : "/api/node/releases",
+      qs ? `/api/node/releases?${qs}` : "/api/node/releases",
       (j) => typeof j.can_install === "boolean" || typeof j.platform === "string",
     ),
   );
+};
 
 /** GET /api/node/install: the current (or last) install/update job. 404 = this host cannot install. */
 export const getInstallJob = async (): Promise<InstallJob> =>
   normalizeJob(await getShaped<Record<string, unknown>>("/api/node/install", (j) => typeof j.phase === "string"));
 
-const jobBody = (tag?: string, force = false): JobRequest => ({
+const jobBody = (tag?: string, force = false, variant?: NodeVariant): JobRequest => ({
   ...(tag ? { tag, version: tag.replace(/^v/, "") } : {}),
+  ...(variant ? { variant } : {}),
   ...(force ? { force: true } : {}),
 });
-/** POST /api/node/install `{tag?, force?}`: first install (or replacing a custom build). 202 + job, or `{ok:false,error}`. */
-export const installNode = (tag?: string, force = false) => postJson<JobResponse>("/api/node/install", jobBody(tag, force));
-/** POST /api/node/update `{tag?, force?}`: replace the installed release. Same answer as install. */
-export const updateNode = (tag?: string, force = false) => postJson<JobResponse>("/api/node/update", jobBody(tag, force));
+/** POST /api/node/install `{tag?, variant?, force?}`: first install (or replacing a custom build). 202 + job, or `{ok:false,error}`. */
+export const installNode = (tag?: string, force = false, variant?: NodeVariant) =>
+  postJson<JobResponse>("/api/node/install", jobBody(tag, force, variant));
+/** POST /api/node/update `{tag?, variant?, force?}`: replace the installed release. Same answer as install. */
+export const updateNode = (tag?: string, force = false, variant?: NodeVariant) =>
+  postJson<JobResponse>("/api/node/update", jobBody(tag, force, variant));
 
 export const fetchModules = () =>
   getShaped<ModulesResponse>("/api/modules", (j) => Array.isArray(j.index) && Array.isArray(j.installed));
@@ -262,6 +299,9 @@ export const fetchBlock = (q: { height?: number; hash?: string }) => {
 
 export const fetchConsoleRelease = (force = false) =>
   getJson<ConsoleReleaseInfo>(force ? "/api/console/release?force=1" : "/api/console/release");
+
+export const updateConsole = (tag?: string) =>
+  postJson<ConsoleUpdateResponse>("/api/console/update", tag ? { tag } : {}, 180000);
 
 export const diagnosticsDownloadUrl = () => "/api/diagnostics?download=1";
 

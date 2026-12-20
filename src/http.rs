@@ -325,7 +325,8 @@ async fn handle(
         }
         (Method::GET, "/api/node/releases") => {
             let force = query_param(query.as_deref(), "force").is_some_and(|v| v == "1" || v == "true");
-            json_ok(&managed::releases_json(&state, force).await)
+            let variant = query_param(query.as_deref(), "variant");
+            json_ok(&managed::releases_json_for_variant(&state, force, variant.as_deref()).await)
         }
         (Method::GET, "/api/node/install" | "/api/node/update") => json_ok(&installer::job_json(&state).await),
         (Method::POST, "/api/node/install") => job_request(req, &state, installer::Kind::Install).await,
@@ -462,6 +463,23 @@ async fn handle(
             let force = query_param(query.as_deref(), "force").is_some_and(|v| v == "1" || v == "true");
             json_ok(&managed::console_release_json(&state, force).await)
         }
+        (Method::POST, "/api/console/update") => {
+            let bytes = match read_body(req).await {
+                Ok(b) => b,
+                Err(r) => return Ok(r),
+            };
+            let body = if bytes.iter().all(u8::is_ascii_whitespace) {
+                serde_json::json!({})
+            } else {
+                match parse_json(&bytes) {
+                    Ok(v) => v,
+                    Err(r) => return Ok(r),
+                }
+            };
+            let tag = body.get("tag").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let (code, v) = managed::console_self_update(&state, tag).await;
+            json_status(code, &v)
+        }
         // An API path this host does not have is a JSON 404, never the page: the cards that probe for
         // newer routes (modules, releases, the network preview) tell "not here" from "here, and empty".
         (_, p) if p == "/api" || p.starts_with("/api/") => {
@@ -506,10 +524,11 @@ async fn job_request(req: Request<Incoming>, state: &Shared, kind: installer::Ki
     let tag = ["tag", "version"]
         .iter()
         .find_map(|k| body.get(*k).and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()));
+    let variant = body.get("variant").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
     let downgrade = body.get("downgrade").and_then(|v| v.as_bool()).unwrap_or(false);
     // `force: true` skips the page-size refusal (409 `page_size`); the test run still guards the install.
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-    let (code, v) = installer::begin_forced(state, kind, tag, downgrade, force).await;
+    let (code, v) = installer::begin_with_variant(state, kind, tag, variant, downgrade, force).await;
     json_status(code, &v)
 }
 

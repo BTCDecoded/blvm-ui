@@ -205,10 +205,55 @@ pub fn platform() -> String {
     }
 }
 
+/// Standard full-featured BLVM node binary.
+pub const VARIANT_STANDARD: &str = "blvm";
+/// Hardened minimal BLVM node binary (no module/iroh/dandelion surface).
+pub const VARIANT_MINIMAL: &str = "blvm-minimal";
+
+pub fn normalize_variant(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("blvm-minimal" | "minimal") => VARIANT_MINIMAL,
+        _ => VARIANT_STANDARD,
+    }
+}
+
+/// `blvm-0.1.60-linux-x86_64` (or `blvm-minimal-0.3.0-linux-x86_64`, with `.exe` on Windows) for tag `v0.1.60`.
+pub fn asset_name_for_variant(tag: &str, platform: &str, variant: &str) -> String {
+    let prefix = normalize_variant(Some(variant));
+    let ext = if platform.starts_with("windows-") { ".exe" } else { "" };
+    format!("{prefix}-{}-{platform}{ext}", tag.trim_start_matches('v'))
+}
+
 /// `blvm-0.1.60-linux-x86_64` (or `.exe` on Windows) for tag `v0.1.60`.
 pub fn asset_name(tag: &str, platform: &str) -> String {
-    let ext = if platform.starts_with("windows-") { ".exe" } else { "" };
-    format!("blvm-{}-{platform}{ext}", tag.trim_start_matches('v'))
+    asset_name_for_variant(tag, platform, VARIANT_STANDARD)
+}
+
+/// Locate the downloadable asset for `(platform, variant)` on a release.
+/// Checks the raw binary name first (`blvm-<ver>-<platform>[.exe]` / `blvm-minimal-<ver>-<platform>[.exe]`),
+/// and for `blvm-minimal` also accepts official release archives (`blvm-minimal-<tag>-<platform>.tar.gz`/`.zip`).
+pub fn find_variant_asset<'a>(r: &'a Release, platform: &str, variant: &str) -> Option<&'a Asset> {
+    if platform == PLATFORM_UNSUPPORTED {
+        return None;
+    }
+    let v = normalize_variant(Some(variant));
+    let raw = asset_name_for_variant(&r.tag, platform, v);
+    if let Some(a) = r.asset(&raw) {
+        return Some(a);
+    }
+    if v == VARIANT_MINIMAL {
+        let ver = r.tag.trim_start_matches('v');
+        let arch_ext = if platform.starts_with("windows-") { "zip" } else { "tar.gz" };
+        for cand in [
+            format!("blvm-minimal-{}-{platform}.{arch_ext}", r.tag),
+            format!("blvm-minimal-{ver}-{platform}.{arch_ext}"),
+        ] {
+            if let Some(a) = r.asset(&cand) {
+                return Some(a);
+            }
+        }
+    }
+    None
 }
 
 /// `v0.1.60`, from `0.1.60` or `v0.1.60`. `None` when it does not look like a release number (the tag ends up
@@ -565,6 +610,15 @@ pub struct InstalledRecord {
     /// Unix seconds.
     pub installed_at: u64,
     pub previous_tag: Option<String>,
+    /// `"blvm"` (standard, default when omitted) or `"blvm-minimal"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+impl InstalledRecord {
+    pub fn variant_id(&self) -> &'static str {
+        normalize_variant(self.variant.as_deref())
+    }
 }
 
 pub fn installed_path(root: &Path) -> PathBuf {
@@ -589,6 +643,8 @@ pub struct InfoInputs<'a> {
     /// `self` | `store` | `off`.
     pub channel: &'a str,
     pub platform: &'a str,
+    /// `"blvm"` (standard) or `"blvm-minimal"` (hardened minimal).
+    pub variant: &'a str,
     /// The record, when the program in use is the installer's.
     pub installed: Option<&'a InstalledRecord>,
     /// The program in use did not come from the installer (or nothing is installed).
@@ -615,7 +671,7 @@ pub fn static_block(managed: bool, channel: &str, platform: &str, bin_pinned_by_
     }
     if platform == PLATFORM_UNSUPPORTED {
         return Some(format!(
-            "There is no official node build for this computer ({} {}). Official builds exist for Linux (x86_64 and aarch64).",
+            "There is no official node build for this computer ({} {}). Official builds exist for Linux (x86_64 and aarch64) and Windows (x86_64).",
             std::env::consts::OS,
             std::env::consts::ARCH
         ));
@@ -638,12 +694,16 @@ pub fn install_block(i: &InfoInputs<'_>, latest_asset_present: bool) -> Option<S
         });
     }
     if !latest_asset_present {
+        let v = normalize_variant(Some(i.variant));
+        if v == VARIANT_MINIMAL {
+            return Some(format!("The newest release has no blvm-minimal build for {}.", i.platform));
+        }
         return Some(format!("The newest release has no build for {}.", i.platform));
     }
     None
 }
 
-/// The installer's program is in place (`bin/blvm` exists).
+/// The installer's program is in place (`bin/blvm` or `bin/blvm.exe` exists).
 pub fn installed_bin_ok(root: &Path) -> bool {
     crate::settings::installed_bin(root).is_file()
 }
@@ -652,22 +712,47 @@ pub fn installed_bin_ok(root: &Path) -> bool {
 /// `platform_supported`, `checked_at`, `notes_url`, `channel`) and the page's `ReleaseInfo` (`installed`,
 /// `latest{tag,published_at,notes_url}`, `asset{name,size,platform}`, `platform`, `can_install`, `reason`).
 pub fn info_json(i: &InfoInputs<'_>) -> Value {
+    let variant = normalize_variant(Some(i.variant));
     let latest_rel = latest(&i.fetched.releases);
-    let asset = latest_rel.and_then(|r| {
-        (i.platform != PLATFORM_UNSUPPORTED).then(|| r.asset(&asset_name(&r.tag, i.platform))).flatten()
-    });
+    let asset = latest_rel.and_then(|r| find_variant_asset(r, i.platform, variant));
+    let std_asset = latest_rel.and_then(|r| find_variant_asset(r, i.platform, VARIANT_STANDARD));
+    let min_asset = latest_rel.and_then(|r| find_variant_asset(r, i.platform, VARIANT_MINIMAL));
     let reason = install_block(i, asset.is_some());
     let available = match (i.installed, latest_rel) {
-        (Some(rec), Some(l)) if !i.custom => version_gt(&l.tag, &rec.tag),
+        (Some(rec), Some(l)) if !i.custom => {
+            asset.is_some() && (version_gt(&l.tag, &rec.tag) || rec.variant_id() != variant)
+        }
         _ => false,
     };
     let notes_url = latest_rel.and_then(|r| r.html_url.clone());
     let offline_reason = if i.fetched.releases.is_empty() { i.fetched.error.clone() } else { None };
+    let variants = json!([
+        {
+            "id": VARIANT_STANDARD,
+            "title": "BLVM (Standard)",
+            "description": "Full Bitcoin Commons node with optional modules, Tor, and full RPC.",
+            "available": std_asset.is_some(),
+            "asset": std_asset.map(|a| json!({"name": a.name, "size": a.size, "platform": i.platform})),
+        },
+        {
+            "id": VARIANT_MINIMAL,
+            "title": "BLVM Minimal",
+            "description": "Hardened minimal consensus node — reduced surface area, no module/iroh/dandelion runtime.",
+            "available": min_asset.is_some(),
+            "asset": min_asset.map(|a| json!({"name": a.name, "size": a.size, "platform": i.platform})),
+        }
+    ]);
     json!({
-        "installed": i.installed.filter(|_| !i.custom).map(|r| json!({"tag": r.tag, "installed_at": r.installed_at})),
+        "installed": i.installed.filter(|_| !i.custom).map(|r| json!({
+            "tag": r.tag,
+            "installed_at": r.installed_at,
+            "variant": r.variant_id(),
+        })),
         "latest": latest_rel.map(|r| json!({"tag": r.tag, "published_at": r.published_at, "notes_url": r.html_url})),
         "asset": asset.map(|a| json!({"name": a.name, "size": a.size, "platform": i.platform})),
         "platform": i.platform,
+        "variant": variant,
+        "variants": variants,
         "can_install": reason.is_none(),
         "reason": reason,
         "available": available,
@@ -743,6 +828,7 @@ mod tests {
             managed: true,
             channel: "self",
             platform: "linux-x86_64",
+            variant: VARIANT_STANDARD,
             installed: Some(&old),
             custom: false,
             bin_pinned_by_env: false,
@@ -790,6 +876,7 @@ mod tests {
             managed: true,
             channel: "self",
             platform: "linux-x86_64",
+            variant: VARIANT_STANDARD,
             installed: None,
             custom: true,
             bin_pinned_by_env: false,
@@ -814,6 +901,7 @@ mod tests {
             sha256: "ab".repeat(32),
             installed_at: 9,
             previous_tag: Some("v0.1.59".into()),
+            variant: Some(VARIANT_MINIMAL.into()),
         };
         write_installed(&root, &r).unwrap();
         assert_eq!(read_installed(&root), Some(r));

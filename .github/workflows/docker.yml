@@ -65,3 +65,21 @@ jobs:
           echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
           echo "digest: ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Notify commons-umbrel-store of new image (optional DISPATCH_TOKEN)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          if [ -z "${DISPATCH_TOKEN}" ]; then
+            echo "DISPATCH_TOKEN not configured; commons-umbrel-store scheduled workflow will pick up ${TAG}."
+            exit 0
+          fi
+          VER="${TAG#v}"
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
+            "https://api.github.com/repos/BTCDecoded/commons-umbrel-store/dispatches" \
+            -d "{\"event_type\":\"blvm-ui-release\",\"client_payload\":{\"tag\":\"${TAG}\",\"version\":\"${VER}\",\"digest\":\"${DIGEST}\"}}"

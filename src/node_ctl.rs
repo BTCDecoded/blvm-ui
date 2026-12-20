@@ -425,6 +425,10 @@ fn spawn_detached(spec: &LaunchSpec) -> Result<()> {
     {
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0000_0200 | 0x0800_0000);
+    }
     let child = cmd
         .spawn()
         .with_context(|| format!("spawn {}", spec.program.display()))?;
@@ -461,7 +465,21 @@ fn send_signal(pid: u32, sig: i32) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn send_signal(pid: u32, sig: i32) {
+    let mut cmd = std::process::Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T"]);
+    if sig != SIGTERM {
+        cmd.arg("/F");
+    }
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(unix, windows)))]
 fn send_signal(_pid: u32, _sig: i32) {}
 
 #[cfg(test)]

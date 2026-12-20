@@ -1323,6 +1323,11 @@ impl Inner {
         {
             cmd.process_group(0);
         }
+        #[cfg(windows)]
+        {
+            // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            cmd.creation_flags(0x0000_0200 | 0x0800_0000);
+        }
         // A reading from before this start must not count as "the new node answers".
         self.rpc_ok.store(false, Ordering::Relaxed);
         *self.height.lock().unwrap() = None;
@@ -2184,7 +2189,11 @@ pub fn pid_alive(pid: u32) -> bool {
     let r = unsafe { libc::kill(pid as i32, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn pid_alive(pid: u32) -> bool {
+    crate::procinfo::comm(pid).is_some()
+}
+#[cfg(not(any(unix, windows)))]
 pub fn pid_alive(_pid: u32) -> bool {
     false
 }
@@ -2195,7 +2204,20 @@ fn send_signal(pid: u32, sig: i32) {
         libc::kill(pid as i32, sig);
     }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn send_signal(pid: u32, sig: i32) {
+    let mut cmd = std::process::Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T"]);
+    if sig != SIGTERM {
+        cmd.arg("/F");
+    }
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+#[cfg(not(any(unix, windows)))]
 fn send_signal(_pid: u32, _sig: i32) {}
 
 /// SIGKILL the node; when it leads its own process group (it does, we start it that way), take its
@@ -2210,7 +2232,16 @@ fn kill_hard(pid: u32) {
         }
     }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn kill_hard(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+#[cfg(not(any(unix, windows)))]
 fn kill_hard(_pid: u32) {}
 
 /// SIGKILL what is left of a node's process group after its leader died (modules it started).
@@ -2222,7 +2253,13 @@ fn kill_group(pgid: u32) {
         }
     }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn kill_group(pgid: u32) {
+    if pgid > 1 {
+        kill_hard(pgid);
+    }
+}
+#[cfg(not(any(unix, windows)))]
 fn kill_group(_pgid: u32) {}
 
 // ---------------------------------------------------------------------------------------------

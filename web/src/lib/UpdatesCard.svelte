@@ -6,7 +6,7 @@
   import InstallProgress from "./InstallProgress.svelte";
   import Light from "./Light.svelte";
   import { ui } from "./status.svelte";
-  import type { InstallJob, ReleaseInfo } from "./types";
+  import type { InstallJob, NodeVariant, ReleaseInfo } from "./types";
 
   // Design G.3 + D: installed vs latest from GET /api/node/releases, one button, progress from the job the host
   // carries in `managed.update` while it runs (same shape as /api/node/install).
@@ -15,6 +15,7 @@
   const running = $derived(jobRunning(job));
 
   let rel = $state<ReleaseInfo | null>(null);
+  let selectedVariant = $state<NodeVariant>("blvm");
   let err = $state("");
   let sending = $state(false);
   // The host has no release routes (every host before the updater): say so instead of guessing.
@@ -23,9 +24,10 @@
   let outcome = $state<InstallJob | null>(null);
   let sawRunning = false;
 
-  async function load() {
+  async function load(variant?: NodeVariant) {
     try {
-      rel = await getReleases();
+      rel = await getReleases(false, variant);
+      if (rel.variant) selectedVariant = rel.variant;
       err = "";
       missing = false;
     } catch (e) {
@@ -37,9 +39,14 @@
       err = e instanceof Error ? e.message : "Could not check for updates.";
     }
   }
+  function pickVariant(v: NodeVariant) {
+    if (v === selectedVariant || running) return;
+    selectedVariant = v;
+    void load(v);
+  }
   onMount(() => {
     void load();
-    const id = setInterval(load, 30000);
+    const id = setInterval(() => void load(selectedVariant), 30000);
     return () => clearInterval(id);
   });
 
@@ -96,7 +103,9 @@
     outcome = null;
     try {
       // Nothing from a release installed yet (or a custom build): install. Otherwise: update.
-      const d = installedTag ? await updateNode(latestTag, force) : await installNode(latestTag, force);
+      const d = installedTag
+        ? await updateNode(latestTag, force, selectedVariant)
+        : await installNode(latestTag, force, selectedVariant);
       if (d.ok === false) err = d.error || "The update could not start.";
     } catch (e) {
       err = e instanceof Error ? e.message : "The update could not start.";
@@ -105,8 +114,17 @@
     }
   }
 
+  const switchingVariant = $derived(
+    !!installedTag && !!rel?.installed?.variant && rel.installed.variant !== selectedVariant,
+  );
   const buttonText = $derived(
-    noBinary ? `Install ${withV(latestTag ?? "")}` : custom ? `Install official ${withV(latestTag ?? "")}` : `Update to ${withV(latestTag ?? "")}`,
+    noBinary
+      ? `Install ${selectedVariant === "blvm-minimal" ? "BLVM Minimal " : ""}${withV(latestTag ?? "")}`
+      : custom
+        ? `Install official ${withV(latestTag ?? "")}`
+        : switchingVariant
+          ? `Switch to ${selectedVariant === "blvm-minimal" ? "BLVM Minimal" : "BLVM Standard"} ${withV(latestTag ?? "")}`
+          : `Update to ${withV(latestTag ?? "")}`,
   );
 </script>
 
@@ -120,15 +138,32 @@
     <p class="ui-lead">This version of the app cannot install node updates. The node program stays as it is.</p>
   {:else if unsupported}
     <p class="ui-lead">
-      The console can install official node releases on Linux (x86_64 and aarch64). No build is published for this
-      computer yet, so the node program stays as it is.
+      The console can install official node releases on Linux (x86_64 and aarch64) and Windows (x86_64). No build is
+      published for this computer yet, so the node program stays as it is.
     </p>
   {:else if rel}
+    {#if rel.variants && rel.variants.length > 0}
+      <div class="variants" role="group" aria-label="Node binary flavor">
+        {#each rel.variants as v (v.id)}
+          <button
+            type="button"
+            class="variant-btn {selectedVariant === v.id ? 'is-on' : ''}"
+            aria-pressed={selectedVariant === v.id}
+            disabled={running}
+            onclick={() => pickVariant(v.id)}
+          >
+            <span class="variant-title">{v.title}</span>
+            <span class="variant-desc">{v.description}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
     <dl class="kv">
       <div>
         <dt>Installed</dt>
         <dd>
           {shownInstalled ?? "None yet"}
+          {#if rel.installed?.variant === "blvm-minimal"}<span class="ui-chip">Minimal</span>{/if}
           {#if custom}<span class="ui-chip">Custom build</span>{/if}
         </dd>
       </div>
@@ -207,6 +242,37 @@
 </article>
 
 <style>
+  .variants {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 0.6rem;
+    margin-bottom: 1rem;
+  }
+  .variant-btn {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    text-align: left;
+    padding: 0.7rem 0.85rem;
+    border-radius: 0.65rem;
+    border: 1px solid var(--color-line);
+    background: transparent;
+    color: var(--color-ink);
+    cursor: pointer;
+  }
+  .variant-btn.is-on {
+    border-color: var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  }
+  .variant-title {
+    font-weight: 600;
+    font-size: 0.92rem;
+  }
+  .variant-desc {
+    font-size: 0.8rem;
+    color: var(--color-muted);
+    line-height: 1.35;
+  }
   .act {
     margin-top: 1.1rem;
     display: flex;

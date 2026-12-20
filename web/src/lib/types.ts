@@ -175,9 +175,24 @@ export type ConsoleReleaseInfo = {
   latest: string | null;
   published_at: number | null;
   notes_url: string | null;
+  asset?: { name: string; size: number; platform: string } | null;
   update_available: boolean;
+  can_self_update?: boolean;
+  self_update_reason?: string | null;
+  channel?: UpdateChannel;
   offline: boolean;
   error: string | null;
+};
+
+export type ConsoleUpdateResponse = {
+  ok: boolean;
+  previous?: string;
+  tag?: string;
+  asset?: string;
+  sha256?: string;
+  restart_required?: boolean;
+  message?: string;
+  error?: string | null;
 };
 
 /**
@@ -407,18 +422,30 @@ export type LogsResponse = {
   file: string | null;
 };
 
+export type NodeVariant = "blvm" | "blvm-minimal";
+
+export type NodeVariantOption = {
+  id: NodeVariant;
+  title: string;
+  description: string;
+  available: boolean;
+  asset: { name: string; size: number; platform: string } | null;
+};
+
 /**
  * GET /api/node/releases. Every key may be missing; `normalizeReleases` fills defaults.
- * `platform` is the asset platform the host can install ("linux-x86_64", "linux-aarch64") or "unsupported".
+ * `platform` is the asset platform the host can install ("linux-x86_64", "linux-aarch64", "windows-x86_64") or "unsupported".
  */
 export type ReleaseInfo = {
   /** What is installed from a release; null when nothing is, or the program is a custom build. */
-  installed: { tag: string; installed_at: number | null } | null;
+  installed: { tag: string; installed_at: number | null; variant?: NodeVariant } | null;
   /** Newest published release; null when it could not be checked. */
   latest: { tag: string; published_at: number | null; notes_url: string | null } | null;
   /** The file this host would download; null when there is none for this platform. */
   asset: { name: string; size: number; platform: string } | null;
   platform: string;
+  variant?: NodeVariant;
+  variants?: NodeVariantOption[];
   /** The host will accept /api/node/install and /api/node/update. */
   can_install: boolean;
   /** Plain words for `can_install === false` (updates off, store channel, no build for this platform). */
@@ -454,7 +481,7 @@ export type PlatformFacts = {
 
 /** POST /api/node/install and /api/node/update: 202 with the job when it started, else `{ok:false,error}`. */
 /** `force: true` skips the host's 409 `page_size` refusal (the test run still refuses a program that aborts). */
-export type JobRequest = { tag?: string; version?: string; force?: boolean };
+export type JobRequest = { tag?: string; version?: string; variant?: NodeVariant; force?: boolean };
 export type JobResponse = { ok?: boolean; error?: string | null; job?: Partial<InstallJob> };
 export type OkResponse = { ok: boolean; error?: string | null };
 
@@ -571,6 +598,8 @@ export type ConsoleSettings = {
   tor_proxy?: string | null;
   /** Advertise this node's own address to peers (default true). */
   self_advertise?: boolean;
+  /** Selected managed node binary variant (`"blvm"` or `"blvm-minimal"`). */
+  node_variant?: NodeVariant;
   /** Host only, patch only: delete the chain data of a network that goes from pruned back to full. */
   confirm_wipe?: boolean;
   /** Host only, in an answer: what the change costs (converting an existing store is slow). */

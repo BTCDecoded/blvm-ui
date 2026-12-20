@@ -1,29 +1,35 @@
 id: blvm-ui
 title: Commons Node
-version: 0.2.5
+version: 0.2.6
 release-notes: >-
-  Renamed to Commons Node; release bundles and Linux packages with checksums;
-  optional console authentication, live modules & mining views, mempool and fee
-  estimates, block inspector, privacy/P2P settings, log filtering, and diagnostics export.
+  Commons Node operator console with BLVM (Standard) and BLVM Minimal managed node
+  options, live sync and peer globe (DB-IP Country Lite), mempool & fee estimates,
+  block inspector, pruning, Tor/P2P settings, log filtering, diagnostics export,
+  and checksum-verified modules.
 license: MIT
 wrapper-repo: https://github.com/BTCDecoded/blvm-ui
 upstream-repo: https://github.com/BTCDecoded/blvm-ui
 support-site: https://github.com/BTCDecoded/blvm-ui/issues
 marketing-site: https://thebitcoincommons.org/
-build: ["docker"]
+build: ["make"]
 description:
   short: Web console and managed Bitcoin Commons full node
   long: >-
-    Commons Node runs and monitors a Bitcoin Commons node (BLVM, its forks, and
-    other nodes following the Bitcoin Commons spec or governance model) with live
-    sync progress, peer globe, mempool & fee estimates, block inspection,
-    pruning, Tor/P2P settings, logs, and optional modules.
+    Commons Node runs and monitors a Bitcoin Commons node (BLVM Standard or
+    BLVM Minimal) with live sync progress, peer globe, mempool & fee estimates,
+    block inspection, pruning, Tor/P2P settings, logs, and optional modules.
 assets:
   license: LICENSE
+  icon: icon.png
+  instructions: instructions.md
+hardware-requirements:
+  arch:
+    - x86_64
+    - aarch64
 main:
   type: docker
   image: main
-  entrypoint: blvm-ui-next
+  entrypoint: docker_entrypoint.sh
   args: []
   mounts:
     main: /data
@@ -33,8 +39,13 @@ health-checks:
     name: Console HTTP
     success-message: Commons Node is ready
     type: script
-config: ~
-properties: ~
+config:
+  get:
+    type: script
+  set:
+    type: script
+properties:
+  type: script
 volumes:
   main:
     type: data
@@ -53,6 +64,19 @@ interfaces:
     protocols:
       - tcp
       - http
+  p2p:
+    name: Bitcoin P2P
+    description: Peer-to-peer Bitcoin network interface
+    tor-config:
+      port-mapping:
+        8333: "8333"
+    lan-config:
+      8333:
+        ssl: false
+        internal: 8333
+    ui: false
+    protocols:
+      - tcp
 dependencies: {}
 backup:
   create:
@@ -74,5 +98,11 @@ backup:
       BACKUP: /mnt/backup
       main: /data
 migrations:
-  from: {}
-  to: {}
+  from:
+    "*":
+      type: script
+      args: ["from"]
+  to:
+    "*":
+      type: script
+      args: ["to"]

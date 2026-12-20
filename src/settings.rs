@@ -29,11 +29,11 @@ const CONSOLE_VERSION: u32 = 1;
 /// A file with this name next to the console executable, plus a `blvm` binary beside it, means
 /// "this is a bundle: manage the node for the user".
 pub const BUNDLE_MARKER: &str = "blvm-bundle.toml";
-const NODE_BIN_NAME: &str = if cfg!(windows) { "blvm.exe" } else { "blvm" };
+pub const NODE_BIN_NAME: &str = if cfg!(windows) { "blvm.exe" } else { "blvm" };
 
-/// `<root>/bin/blvm`: the program the in-app installer keeps current (a link to `bin/blvm-<tag>`).
+/// `<root>/bin/blvm` (or `bin/blvm.exe` on Windows): the program the in-app installer keeps current.
 pub fn installed_bin(root: &Path) -> PathBuf {
-    root.join("bin").join("blvm")
+    root.join("bin").join(NODE_BIN_NAME)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,9 +118,15 @@ pub struct ConsoleSettings {
     pub tor_proxy: Option<String>,
     /// Advertise this node's own address to peers (`None` = node default, true). Written as `enable_self_advertisement`.
     pub self_advertise: Option<bool>,
+    /// Managed node binary flavor: `"blvm"` (standard full node, default) or `"blvm-minimal"` (hardened minimal build).
+    pub node_variant: Option<String>,
 }
 
 impl ConsoleSettings {
+    /// Selected node binary variant (`"blvm"` or `"blvm-minimal"`).
+    pub fn node_variant_effective(&self) -> &'static str {
+        crate::releases::normalize_variant(self.node_variant.as_deref())
+    }
     /// Should the console start the node by itself when it starts? On by default for a managed node: the
     /// user set it up once and a restart of the computer or the app must not repeat any of it.
     pub fn start_on_boot_effective(&self, managed: bool) -> bool {
@@ -172,6 +178,7 @@ impl Default for ConsoleSettings {
             max_peers: None,
             tor_proxy: None,
             self_advertise: None,
+            node_variant: None,
         }
     }
 }

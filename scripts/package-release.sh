@@ -38,6 +38,11 @@ fi
 SOURCE_COMMIT="${SOURCE_COMMIT:-$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo unknown)}"
 RUN_URL="${RUN_URL:-}"
 REQUIRE_RPM="${REQUIRE_RPM:-1}"
+FETCH_GEOIP="${FETCH_GEOIP:-1}"
+REQUIRE_GEOIP="${REQUIRE_GEOIP:-0}"
+GEOIP_MONTH="${GEOIP_MONTH:-}"
+GEOIP_SHA256="${GEOIP_SHA256:-}"
+GEO_DB="${GEO_DB:-}"
 
 if [ ! -f "${WEB_DIST}/index.html" ]; then
   echo "ERROR: built web frontend not found at ${WEB_DIST}/index.html" >&2
@@ -58,6 +63,45 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/blvm-ui-pkg.XXXXXX")"
 echo "=== Packaging Commons Node ${TAG} (${VERSION}) ==="
 echo "Output: ${OUT_DIR}"
 echo "Work:   ${WORK_DIR}"
+
+# Resolve optional DB-IP Country Lite database (CC BY 4.0) for peer map geolocation.
+GEOIP_BUNDLED="false"
+if [ -n "${GEO_DB}" ] && [ -f "${GEO_DB}" ]; then
+  GEOIP_FILE="${GEO_DB}"
+  GEOIP_BUNDLED="true"
+elif [ -f "${REPO_ROOT}/geo/dbip-country-lite.mmdb" ]; then
+  GEOIP_FILE="${REPO_ROOT}/geo/dbip-country-lite.mmdb"
+  GEOIP_BUNDLED="true"
+elif [ "${FETCH_GEOIP}" = "1" ]; then
+  GEOIP_FILE=""
+  if [ -n "${GEOIP_MONTH}" ]; then
+    MONTHS="${GEOIP_MONTH}"
+  else
+    MONTHS="$(date -u +%Y-%m) $(date -u -d '-1 month' +%Y-%m 2>/dev/null || true)"
+  fi
+  for m in ${MONTHS}; do
+    gz="${WORK_DIR}/dbip-country-lite-${m}.mmdb.gz"
+    if curl -fsSL --retry 2 --max-time 60 -o "${gz}" "https://download.db-ip.com/free/dbip-country-lite-${m}.mmdb.gz"; then
+      if [ -n "${GEOIP_SHA256}" ]; then
+        echo "${GEOIP_SHA256}  ${gz}" | sha256sum -c -
+      fi
+      gunzip -f "${gz}"
+      GEOIP_FILE="${WORK_DIR}/dbip-country-lite-${m}.mmdb"
+      GEOIP_BUNDLED="true"
+      echo "Fetched DB-IP Country Lite (${m}): ${GEOIP_FILE}"
+      break
+    fi
+  done
+  if [ "${GEOIP_BUNDLED}" != "true" ]; then
+    if [ "${REQUIRE_GEOIP}" = "1" ]; then
+      echo "ERROR: could not download DB-IP Country Lite database and REQUIRE_GEOIP=1" >&2
+      exit 1
+    fi
+    echo "WARN: could not download DB-IP Country Lite database; peer map will use timezone fallback" >&2
+  fi
+else
+  GEOIP_FILE=""
+fi
 
 # 1. Standalone raw binaries
 cp -f "${BIN_LINUX_X86_64}" "${OUT_DIR}/blvm-ui-next-${VERSION}-linux-x86_64"
@@ -82,6 +126,9 @@ stage_bundle() {
   fi
   cp -a "${WEB_DIST}/." "${dir}/web/"
   cp -f "${REPO_ROOT}/geo/zone.tab" "${dir}/geo/zone.tab"
+  if [ "${GEOIP_BUNDLED}" = "true" ] && [ -n "${GEOIP_FILE}" ] && [ -f "${GEOIP_FILE}" ]; then
+    cp -f "${GEOIP_FILE}" "${dir}/geo/dbip-country-lite.mmdb"
+  fi
   cp -f "${REPO_ROOT}/LICENSE" "${dir}/LICENSE"
   cp -f "${REPO_ROOT}/README.md" "${dir}/README.md"
 
@@ -135,6 +182,10 @@ populate_linux_tree() {
   chmod 755 "${root}/usr/bin/blvm-ui-next"
   cp -a "${WEB_DIST}/." "${root}/usr/share/blvm-ui/web/"
   cp -f "${REPO_ROOT}/geo/zone.tab" "${root}/usr/share/blvm-ui/geo/zone.tab"
+  if [ "${GEOIP_BUNDLED}" = "true" ] && [ -n "${GEOIP_FILE}" ] && [ -f "${GEOIP_FILE}" ]; then
+    cp -f "${GEOIP_FILE}" "${root}/usr/share/blvm-ui/geo/dbip-country-lite.mmdb"
+    chmod 644 "${root}/usr/share/blvm-ui/geo/dbip-country-lite.mmdb"
+  fi
   cp -f "${REPO_ROOT}/README.md" "${root}/usr/share/doc/blvm-ui/README.md"
   cp -f "${REPO_ROOT}/LICENSE" "${root}/usr/share/licenses/blvm-ui/LICENSE"
   write_packaged_service "${root}/usr/lib/systemd/system/blvm-ui.service"
@@ -273,6 +324,7 @@ cat > "${OUT_DIR}/blvm-ui-${TAG}-build-config.json" <<EOF
     "aarch64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc"
   ],
+  "geoip_bundled": ${GEOIP_BUNDLED},
   "signed": false
 }
 EOF

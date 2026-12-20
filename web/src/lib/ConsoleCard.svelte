@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { diagnosticsDownloadUrl, fetchConsoleRelease, patchSettings } from "./api";
+  import { diagnosticsDownloadUrl, fetchConsoleRelease, patchSettings, updateConsole } from "./api";
   import Icon from "./Icon.svelte";
   import { ui } from "./status.svelte";
   import type { ConsoleReleaseInfo } from "./types";
@@ -7,8 +7,10 @@
   let err = $state("");
   let busy = $state(false);
   let checking = $state(false);
+  let updating = $state(false);
   let rel = $state<ConsoleReleaseInfo | null>(null);
   let relErr = $state("");
+  let updateMsg = $state("");
   const on = $derived(ui.snap.show_logs === true);
 
   async function flip() {
@@ -29,12 +31,32 @@
     if (checking) return;
     checking = true;
     relErr = "";
+    updateMsg = "";
     try {
       rel = await fetchConsoleRelease(true);
     } catch (e) {
       relErr = e instanceof Error ? e.message : "Could not check for console updates.";
     } finally {
       checking = false;
+    }
+  }
+
+  async function applyUpdate() {
+    if (updating || !rel?.latest) return;
+    updating = true;
+    relErr = "";
+    updateMsg = "";
+    try {
+      const res = await updateConsole(rel.latest);
+      if (!res.ok) {
+        relErr = res.error || "Console update failed.";
+      } else {
+        updateMsg = res.message || `Updated Commons Node to ${res.tag}. Restart the console to use the new version.`;
+      }
+    } catch (e) {
+      relErr = e instanceof Error ? e.message : "Console update failed.";
+    } finally {
+      updating = false;
     }
   }
 </script>
@@ -77,12 +99,22 @@
           <a class="underline" href={rel.notes_url} target="_blank" rel="noreferrer">Release notes</a>
         {/if}
       </p>
+      {#if rel.can_self_update}
+        <div class="mt-2">
+          <button type="button" class="ui-btn" disabled={updating} onclick={applyUpdate}>
+            {updating ? "Downloading & verifying…" : `Update console to ${rel.latest}`}
+          </button>
+        </div>
+      {:else if rel.self_update_reason}
+        <p class="ui-note">{rel.self_update_reason}</p>
+      {/if}
     {:else if rel.offline}
       <p class="ui-note">Could not reach GitHub right now ({rel.error || "offline"}).</p>
     {:else}
       <p class="ui-note">Commons Node {rel.current} is up to date.</p>
     {/if}
   {/if}
+  {#if updateMsg}<p class="ui-note text-good">{updateMsg}</p>{/if}
   {#if relErr}<p class="ui-note ui-bad">{relErr}</p>{/if}
 </article>
 

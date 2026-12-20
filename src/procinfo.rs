@@ -17,6 +17,11 @@ pub fn listener_pids(port: u16) -> Vec<u32> {
             return pids;
         }
     }
+    #[cfg(windows)]
+    {
+        return windows::listener_pids(port);
+    }
+    #[cfg(not(windows))]
     lsof_listener_pids(port)
 }
 
@@ -26,8 +31,15 @@ pub fn comm(pid: u32) -> Option<String> {
     if let Some(c) = linux::comm(pid) {
         return Some(c);
     }
-    let out = Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    #[cfg(windows)]
+    {
+        return windows::comm(pid);
+    }
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
 }
 
 /// Full argv of a running process.
@@ -36,13 +48,20 @@ pub fn argv(pid: u32) -> Option<Vec<String>> {
     if let Some(a) = linux::argv(pid) {
         return Some(a);
     }
-    let out = Command::new("ps").args(["-p", &pid.to_string(), "-www", "-o", "args="]).output().ok()?;
-    if !out.status.success() {
-        return None;
+    #[cfg(windows)]
+    {
+        return windows::argv(pid);
     }
-    // Our start commands do not use quoted arguments.
-    let argv: Vec<String> = String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_string).collect();
-    (!argv.is_empty()).then_some(argv)
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("ps").args(["-p", &pid.to_string(), "-www", "-o", "args="]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        // Our start commands do not use quoted arguments.
+        let argv: Vec<String> = String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_string).collect();
+        (!argv.is_empty()).then_some(argv)
+    }
 }
 
 /// Working directory of a running process.
@@ -51,12 +70,20 @@ pub fn cwd(pid: u32) -> Option<PathBuf> {
     if let Some(p) = linux::cwd(pid) {
         return Some(p);
     }
-    let out = Command::new("lsof").args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.strip_prefix('n'))
-        .map(PathBuf::from)
-        .find(|p| p.is_dir())
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        return None;
+    }
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("lsof").args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.strip_prefix('n'))
+            .map(PathBuf::from)
+            .find(|p| p.is_dir())
+    }
 }
 
 /// Process start identifier: clock ticks since boot from `/proc` on Linux, or hashed `lstart` from `ps` on
@@ -115,11 +142,18 @@ pub fn ppid(pid: u32) -> Option<u32> {
     if let Some(p) = linux::ppid(pid) {
         return Some(p);
     }
-    let out = Command::new("ps").args(["-p", &pid.to_string(), "-o", "ppid="]).output().ok()?;
-    if !out.status.success() {
-        return None;
+    #[cfg(windows)]
+    {
+        return windows::ppid(pid);
     }
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("ps").args(["-p", &pid.to_string(), "-o", "ppid="]).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    }
 }
 
 /// `pid` is `root` or one of its descendants (walks parents, at most 16 levels).
@@ -150,11 +184,125 @@ pub fn foreign_listener(port: u16, ours: Option<u32>) -> Option<(u32, String)> {
     Some((pid, name))
 }
 
+#[cfg(not(windows))]
 fn lsof_listener_pids(port: u16) -> Vec<u32> {
     let Ok(out) = Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"]).output() else {
         return Vec::new();
     };
     String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|w| w.parse().ok()).collect()
+}
+
+/// Parse Windows `netstat -ano -p tcp` output for PIDs listening on `port`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_windows_netstat_listeners(text: &str, port: u16) -> Vec<u32> {
+    let suffix = format!(":{port}");
+    let mut pids = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        if !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        if !cols[1].ends_with(&suffix) {
+            continue;
+        }
+        if !cols[3].eq_ignore_ascii_case("LISTENING") {
+            continue;
+        }
+        if let Ok(pid) = cols[4].parse::<u32>() {
+            if pid > 0 && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+/// Parse Windows `tasklist /FI "PID eq <pid>" /FO CSV /NH` output into the image name.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_windows_tasklist_comm(text: &str, pid: u32) -> Option<String> {
+    let pid_str = pid.to_string();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('"') {
+            continue;
+        }
+        let mut parts = trimmed.split("\",\"").map(|s| s.trim_matches('"'));
+        let name = parts.next()?;
+        let found_pid = parts.next()?;
+        if found_pid == pid_str && !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::{parse_windows_netstat_listeners, parse_windows_tasklist_comm};
+    use std::process::Command;
+
+    pub fn listener_pids(port: u16) -> Vec<u32> {
+        let Ok(out) = Command::new("netstat").args(["-ano", "-p", "tcp"]).output() else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        parse_windows_netstat_listeners(&String::from_utf8_lossy(&out.stdout), port)
+    }
+
+    pub fn comm(pid: u32) -> Option<String> {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_windows_tasklist_comm(&String::from_utf8_lossy(&out.stdout), pid)
+    }
+
+    pub fn argv(pid: u32) -> Option<Vec<String>> {
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"),
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if line.is_empty() {
+            return None;
+        }
+        let argv: Vec<String> = line
+            .split_whitespace()
+            .map(|s| s.trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        (!argv.is_empty()).then_some(argv)
+    }
+
+    pub fn ppid(pid: u32) -> Option<u32> {
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').ParentProcessId"),
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    }
 }
 
 /// Socket inodes in LISTEN state on `port`, from `/proc/net/tcp` or `tcp6` text.
@@ -260,6 +408,23 @@ mod tests {
         assert_eq!(listen_inodes(text, 18388), vec![123456]);
         assert!(listen_inodes(text, 18500).is_empty());
         assert!(listen_inodes("", 18388).is_empty());
+    }
+
+    #[test]
+    fn windows_netstat_and_tasklist_parsers() {
+        let netstat = "\
+Active Connections\n\
+  Proto  Local Address          Foreign Address        State           PID\n\
+  TCP    127.0.0.1:48332        0.0.0.0:0              LISTENING       4242\n\
+  TCP    127.0.0.1:48332        127.0.0.1:51111        ESTABLISHED     4242\n\
+  TCP    [::1]:8332             [::]:0                 LISTENING       9001\n";
+        assert_eq!(parse_windows_netstat_listeners(netstat, 48332), vec![4242]);
+        assert_eq!(parse_windows_netstat_listeners(netstat, 8332), vec![9001]);
+        assert!(parse_windows_netstat_listeners(netstat, 18443).is_empty());
+
+        let tasklist = "\"blvm.exe\",\"4242\",\"Console\",\"1\",\"48,120 K\"\r\n";
+        assert_eq!(parse_windows_tasklist_comm(tasklist, 4242).as_deref(), Some("blvm.exe"));
+        assert_eq!(parse_windows_tasklist_comm("INFO: No tasks are running which match the specified criteria.\r\n", 4242), None);
     }
 
     #[test]
