@@ -57,9 +57,10 @@ pub fn page_size_message(page: Option<u64>) -> String {
     )
 }
 
-/// Whether the official release for `platform` (`linux-x86_64`, `linux-aarch64`, `unsupported`) can start on a
-/// computer with this page size. Only Linux aarch64 can have pages other than 4 KB in practice; on x86_64 Linux they
-/// are always 4 KB, and with no asset for the platform (macOS and others) the question does not arise.
+/// Whether the official release for `platform` (`linux-x86_64`, `linux-aarch64`, `windows-x86_64`,
+/// `unsupported`) can start on a computer with this page size. Only Linux aarch64 can have pages
+/// other than 4 KB in practice; on x86_64 Linux and Windows they are always 4 KB, and with no asset
+/// for the platform (macOS and others) the question does not arise.
 pub fn runs_here(platform: &str, page: Option<u64>) -> Result<(), String> {
     match (platform, page) {
         ("linux-aarch64", Some(p)) if p > RELEASE_PAGE_SIZE => Err(page_size_message(Some(p))),

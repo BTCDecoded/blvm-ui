@@ -4,9 +4,9 @@
 //! * [`Cache`] asks `GET repos/BTCDecoded/blvm/releases?per_page=10` (no token, `User-Agent` set), keeps the
 //!   answer for ten minutes in memory and in `<state_dir>/releases.json`, and when GitHub cannot be reached
 //!   hands out the last answer marked stale (or nothing, with the reason).
-//! * [`platform`] names the asset this computer can run: `linux-x86_64`, `linux-aarch64`, or `unsupported`
-//!   (there is no macOS or Windows build of the node). `BLVM_UI_PLATFORM` overrides it, for testing the
-//!   download path on another system.
+//! * [`platform`] names the asset this computer can run: `linux-x86_64`, `linux-aarch64`,
+//!   `windows-x86_64`, or `unsupported` (there is no macOS build of the node). `BLVM_UI_PLATFORM`
+//!   overrides it, for testing the download path on another system.
 //! * [`InstalledRecord`] is `bin/installed.json`, written by the installer: the release tag is what the
 //!   user is told is installed (design M.3).
 

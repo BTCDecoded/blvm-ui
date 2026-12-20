@@ -14,4 +14,4 @@ App updates are delivered through StartOS package updates (`BLVM_UI_UPDATES=stor
 
 ## Backups
 
-StartOS backups preserve `/data/console.json` (your console settings, pruning choice, and RPC credentials). Chain state under `/data/networks/` is excluded so backups stay small and can be re-synced from the Bitcoin network.
+StartOS backups preserve `/data` except each network's chain data folder (`networks/<network>/data`). Console settings, the installed node program record, `blvm.toml`, and logs stay in the backup. Chain state is re-synced from the Bitcoin network after a restore.

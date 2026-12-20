@@ -275,11 +275,14 @@ pub fn list_json(
     managed: bool,
     disabled: &[String],
     loaded_by_node: &[String],
+    minimal: bool,
 ) -> Value {
     let platform = releases::platform();
-    let can_install = managed && platform != releases::PLATFORM_UNSUPPORTED;
+    let can_install = managed && platform != releases::PLATFORM_UNSUPPORTED && !minimal;
     let reason = if !managed {
         Some("Modules are managed only when the console runs the node.".to_string())
+    } else if minimal {
+        Some("BLVM Minimal does not load modules.".to_string())
     } else if platform == releases::PLATFORM_UNSUPPORTED {
         Some(format!(
             "No official module builds for this computer ({} {}).",
@@ -328,7 +331,7 @@ pub async fn install_module(
     let (version, asset_name_saved, sha_saved) = if download_release {
         let api_url = format!("https://api.github.com/repos/{}/releases/latest", entry.repo);
         let dl_prefix = format!("https://github.com/{}/releases/download/", entry.repo);
-        match download_module_from(&entry, platform, &mod_dir, &api_url, &dl_prefix).await {
+        match download_module_from(&entry, platform, &mod_dir, &api_url, &dl_prefix, None).await {
             Ok((tag, asset_name, sha)) => (tag, Some(asset_name), Some(sha)),
             Err(e) => {
                 if !existed {
@@ -372,8 +375,22 @@ pub fn remove_module_files(data_root: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Catalog name and, when the catalog name starts with `blvm-`, the stripped prefix used by some
+/// published assets (`selective-sync-x86_64-linux` for `blvm-selective-sync`).
+pub fn module_asset_prefixes(module_name: &str) -> Vec<String> {
+    let name = module_name.to_ascii_lowercase();
+    let mut prefixes = vec![format!("{name}-")];
+    if let Some(stripped) = name.strip_prefix("blvm-") {
+        if !stripped.is_empty() {
+            prefixes.push(format!("{stripped}-"));
+        }
+    }
+    prefixes
+}
+
 /// Match real BTCDecoded module asset names (`<name>-x86_64-linux`, `<name>-aarch64-linux`,
 /// `<name>-x86_64-windows.exe`) as well as `<name>-<ver>-linux-x86_64` / `<name>-linux-x86_64`.
+/// Also accepts the stripped `blvm-` prefix (`selective-sync-x86_64-linux`).
 pub fn module_asset_matches(asset_name: &str, module_name: &str, platform: &str) -> bool {
     let lower = asset_name.to_ascii_lowercase();
     if lower.ends_with(".sha256")
@@ -385,8 +402,10 @@ pub fn module_asset_matches(asset_name: &str, module_name: &str, platform: &str)
     {
         return false;
     }
-    let prefix = format!("{}-", module_name.to_ascii_lowercase());
-    if !lower.starts_with(&prefix) {
+    if !module_asset_prefixes(module_name)
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
         return false;
     }
     let suffixes: &[&str] = match platform {
@@ -406,6 +425,7 @@ async fn download_module_from(
     dest_dir: &Path,
     api_url: &str,
     expected_dl_prefix: &str,
+    manifest_url_override: Option<&str>,
 ) -> Result<(String, String, String), String> {
     let client = reqwest::Client::builder()
         .user_agent(format!("blvm-ui-next/{}", env!("CARGO_PKG_VERSION")))
@@ -532,15 +552,232 @@ async fn download_module_from(
         ));
     }
 
-    let bin_filename = if platform.starts_with("windows-") {
-        format!("{}.exe", entry.name)
-    } else {
-        entry.name.clone()
+    let manifest_url = match manifest_url_override {
+        Some(u) => u.to_string(),
+        None => format!(
+            "https://raw.githubusercontent.com/{}/{}/module.toml",
+            entry.repo, tag
+        ),
     };
-    let out_path = dest_dir.join(&bin_filename);
-    crate::fsutil::write_atomic_bytes(&out_path, &bytes, Some(0o755))
-        .map_err(|e| format!("Cannot write module binary: {e}"))?;
+    let manifest = fetch_module_manifest(&client, entry, &tag, &manifest_url, manifest_url_override).await?;
+    let stamped = stamp_installed_manifest(&manifest.0, &tag, &digest, bytes.len() as u64)?;
+    write_module_install(dest_dir, entry, platform, &(stamped, manifest.1), &bytes)?;
     Ok((tag, asset_name, digest))
+}
+
+/// GitHub release version without a leading `v`.
+pub fn release_version(tag: &str) -> String {
+    tag.trim().trim_start_matches('v').to_string()
+}
+
+/// The node looks up GitHub checksums at `v{module.toml version}`. Tagged manifests
+/// often still name the previous version, so the installed file is stamped with the
+/// release that was actually downloaded, plus the verified binary hash.
+pub fn stamp_installed_manifest(body: &str, tag: &str, sha256: &str, size: u64) -> Result<String, String> {
+    let version = release_version(tag);
+    if version.is_empty() {
+        return Err("Release tag is empty.".into());
+    }
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Module hash is not a SHA-256 hex digest.".into());
+    }
+    let mut out = String::new();
+    let mut replaced_version = false;
+    let mut in_binary = false;
+    let mut saw_binary = false;
+    let mut wrote_hash = false;
+    let mut wrote_size = false;
+    for raw in body.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('[') {
+            if in_binary {
+                if !wrote_hash {
+                    out.push_str(&format!("hash = \"{sha256}\"\n"));
+                    wrote_hash = true;
+                }
+                if !wrote_size {
+                    out.push_str(&format!("size = {size}\n"));
+                    wrote_size = true;
+                }
+            }
+            in_binary = trimmed == "[binary]";
+            if in_binary {
+                saw_binary = true;
+            }
+            out.push_str(raw);
+            out.push('\n');
+            continue;
+        }
+        if !replaced_version && !trimmed.starts_with('#') {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                if key.trim() == "version" {
+                    out.push_str(&format!("version = \"{version}\"\n"));
+                    replaced_version = true;
+                    continue;
+                }
+            }
+        }
+        if in_binary {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                match key.trim() {
+                    "hash" => {
+                        out.push_str(&format!("hash = \"{sha256}\"\n"));
+                        wrote_hash = true;
+                        continue;
+                    }
+                    "size" => {
+                        out.push_str(&format!("size = {size}\n"));
+                        wrote_size = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.push_str(raw);
+        out.push('\n');
+    }
+    if in_binary {
+        if !wrote_hash {
+            out.push_str(&format!("hash = \"{sha256}\"\n"));
+        }
+        if !wrote_size {
+            out.push_str(&format!("size = {size}\n"));
+        }
+    }
+    if !replaced_version {
+        return Err("module.toml is missing version.".into());
+    }
+    if !saw_binary {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!("\n[binary]\nhash = \"{sha256}\"\nsize = {size}\n"));
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleManifestIds {
+    pub name: String,
+    pub entry_point: String,
+}
+
+/// Read `name` and `entry_point` from a module.toml body. Other keys are ignored.
+pub fn parse_module_manifest(body: &str) -> Result<ModuleManifestIds, String> {
+    let mut name = None;
+    let mut entry_point = None;
+    for raw in body.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = unquote_toml_string(value.trim());
+        match key {
+            "name" if name.is_none() => name = Some(value),
+            "entry_point" if entry_point.is_none() => entry_point = Some(value),
+            _ => {}
+        }
+    }
+    let name = name.filter(|s| !s.is_empty()).ok_or_else(|| "module.toml is missing name.".to_string())?;
+    let entry_point = entry_point
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "module.toml is missing entry_point.".to_string())?;
+    if !is_safe_entry_point(&entry_point) {
+        return Err(format!("module.toml entry_point \"{entry_point}\" is not a plain file name."));
+    }
+    Ok(ModuleManifestIds { name, entry_point })
+}
+
+fn unquote_toml_string(value: &str) -> String {
+    let v = value.trim();
+    if v.len() >= 2 {
+        let bytes = v.as_bytes();
+        if (bytes[0] == b'"' && bytes[v.len() - 1] == b'"') || (bytes[0] == b'\'' && bytes[v.len() - 1] == b'\'')
+        {
+            return v[1..v.len() - 1].to_string();
+        }
+    }
+    v.to_string()
+}
+
+fn is_safe_entry_point(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && !name.contains(['/', '\\', '\0'])
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+async fn fetch_module_manifest(
+    client: &reqwest::Client,
+    entry: &ModuleIndexEntry,
+    tag: &str,
+    url: &str,
+    allowed_override: Option<&str>,
+) -> Result<(String, ModuleManifestIds), String> {
+    let expected = format!(
+        "https://raw.githubusercontent.com/{}/{}/module.toml",
+        entry.repo, tag
+    );
+    let allowed = allowed_override.unwrap_or(expected.as_str());
+    if url != allowed {
+        return Err("Refusing module manifest outside the official repository.".into());
+    }
+    let body = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not download module.toml for {}: {e}", entry.title))?
+        .error_for_status()
+        .map_err(|e| format!("Could not download module.toml for {}: {e}", entry.title))?
+        .text()
+        .await
+        .map_err(|e| format!("Could not read module.toml for {}: {e}", entry.title))?;
+    let ids = parse_module_manifest(&body)?;
+    if ids.name != entry.name {
+        return Err(format!(
+            "{} {tag} module.toml names \"{}\", not \"{}\". Nothing was installed.",
+            entry.title, ids.name, entry.name
+        ));
+    }
+    Ok((body, ids))
+}
+
+fn write_module_install(
+    dest_dir: &Path,
+    entry: &ModuleIndexEntry,
+    platform: &str,
+    manifest: &(String, ModuleManifestIds),
+    bytes: &[u8],
+) -> Result<(), String> {
+    let (body, ids) = manifest;
+    crate::fsutil::write_atomic_bytes(&dest_dir.join("module.toml"), body.as_bytes(), Some(0o644))
+        .map_err(|e| format!("Cannot write module.toml: {e}"))?;
+    let mut names = vec![ids.entry_point.clone()];
+    if platform.starts_with("windows-") && !ids.entry_point.to_ascii_lowercase().ends_with(".exe") {
+        names.push(format!("{}.exe", ids.entry_point));
+    }
+    if ids.entry_point != entry.name {
+        names.push(entry.name.clone());
+        if platform.starts_with("windows-") {
+            names.push(format!("{}.exe", entry.name));
+        }
+    }
+    names.sort();
+    names.dedup();
+    for name in names {
+        crate::fsutil::write_atomic_bytes(&dest_dir.join(&name), bytes, Some(0o755))
+            .map_err(|e| format!("Cannot write module binary: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -596,6 +833,14 @@ mod tests {
         assert!(module_asset_matches("blvm-stratum-v2-aarch64-linux", "blvm-stratum-v2", "linux-aarch64"));
         assert!(module_asset_matches("blvm-stratum-v2-x86_64-windows.exe", "blvm-stratum-v2", "windows-x86_64"));
         assert!(module_asset_matches("blvm-datum-0.1.5-linux-x86_64", "blvm-datum", "linux-x86_64"));
+        assert!(module_asset_matches("selective-sync-x86_64-linux", "blvm-selective-sync", "linux-x86_64"));
+        assert!(module_asset_matches("selective-sync-aarch64-linux", "blvm-selective-sync", "linux-aarch64"));
+        assert!(module_asset_matches(
+            "selective-sync-x86_64-windows.exe",
+            "blvm-selective-sync",
+            "windows-x86_64"
+        ));
+        assert!(!module_asset_matches("selective-sync-x86_64-linux", "blvm-zmq", "linux-x86_64"));
         assert!(!module_asset_matches("sha256sums.txt", "blvm-stratum-v2", "linux-x86_64"));
         assert!(!module_asset_matches("blvm-stratum-v2-x86_64-linux.sha256", "blvm-stratum-v2", "linux-x86_64"));
         assert!(!module_asset_matches("blvm-stratum-v2-aarch64-linux", "blvm-stratum-v2", "linux-x86_64"));
@@ -651,6 +896,10 @@ mod tests {
                     "/dl/blvm-zmq-x86_64-linux" => ("application/octet-stream", payload_dl.clone()),
                     "/dl/sha256sums.txt" => ("text/plain", good_sums.as_bytes().to_vec()),
                     "/dl/bad-sums.txt" => ("text/plain", bad_sums.as_bytes().to_vec()),
+                    "/dl/module.toml" => (
+                        "text/plain",
+                        b"name = \"blvm-zmq\"\nversion = \"0.1.7\"\nentry_point = \"blvm-zmq\"\n".to_vec(),
+                    ),
                     _ => ("text/plain", b"not found".to_vec()),
                 };
                 let status = if path == "/" { "404 Not Found" } else { "200 OK" };
@@ -668,19 +917,25 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let entry = find_entry("blvm-zmq").unwrap();
 
+        let manifest_url = format!("{base}/dl/module.toml");
         let (tag, asset, sha) = download_module_from(
             &entry,
             "linux-x86_64",
             &root,
             &format!("{base}/ok/latest"),
             &format!("{base}/dl/"),
+            Some(&manifest_url),
         )
         .await
         .unwrap();
         assert_eq!(tag, "v0.1.7");
         assert_eq!(asset, "blvm-zmq-x86_64-linux");
         assert_eq!(sha, good_sha);
+        assert!(root.join("module.toml").is_file());
         assert!(root.join("blvm-zmq").is_file());
+        let written = std::fs::read_to_string(root.join("module.toml")).unwrap();
+        assert!(written.contains("version = \"0.1.7\""), "{written}");
+        assert!(written.contains(&format!("hash = \"{good_sha}\"")), "{written}");
 
         // Bad checksum must fail closed.
         let err = download_module_from(
@@ -689,6 +944,7 @@ mod tests {
             &root,
             &format!("{base}/bad/latest"),
             &format!("{base}/dl/"),
+            Some(&manifest_url),
         )
         .await
         .unwrap_err();
@@ -702,5 +958,35 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_module_manifest_reads_name_and_entry_point() {
+        let ids = parse_module_manifest(
+            "name = \"blvm-selective-sync\"\nversion = \"0.1.6\"\nentry_point = \"selective-sync\"\n",
+        )
+        .unwrap();
+        assert_eq!(ids.name, "blvm-selective-sync");
+        assert_eq!(ids.entry_point, "selective-sync");
+        assert!(parse_module_manifest("name = \"x\"\nentry_point = \"../evil\"\n").is_err());
+        assert!(parse_module_manifest("name = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn stamp_installed_manifest_uses_the_release_version_and_binary_hash() {
+        let sha = "ab".repeat(32);
+        let stamped = stamp_installed_manifest(
+            "name = \"blvm-stratum-v2\"\nversion = \"0.1.2\"\nentry_point = \"blvm-stratum-v2\"\n",
+            "v0.1.3",
+            &sha,
+            12,
+        )
+        .unwrap();
+        assert!(stamped.contains("version = \"0.1.3\""), "{stamped}");
+        assert!(!stamped.contains("version = \"0.1.2\""), "{stamped}");
+        assert!(stamped.contains("[binary]"), "{stamped}");
+        assert!(stamped.contains(&format!("hash = \"{sha}\"")), "{stamped}");
+        assert!(stamped.contains("size = 12"), "{stamped}");
+        assert!(stamp_installed_manifest("name = \"x\"\n", "v0.1.3", &sha, 1).is_err());
     }
 }

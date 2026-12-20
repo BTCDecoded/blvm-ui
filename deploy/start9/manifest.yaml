@@ -84,7 +84,7 @@ backup:
     image: compat
     system: true
     entrypoint: compat
-    args: ["duplicity", "create", "/mnt/backup", "/data/console.json"]
+    args: ["duplicity", "create", "/mnt/backup", "/data"]
     mounts:
       BACKUP: /mnt/backup
       main: /data
@@ -93,7 +93,7 @@ backup:
     image: compat
     system: true
     entrypoint: compat
-    args: ["duplicity", "restore", "/mnt/backup", "/data/console.json"]
+    args: ["duplicity", "restore", "/mnt/backup", "/data"]
     mounts:
       BACKUP: /mnt/backup
       main: /data

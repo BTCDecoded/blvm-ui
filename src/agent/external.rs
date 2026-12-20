@@ -244,6 +244,11 @@ impl Ext {
             tor_proxy: cfg.extras.tor_proxy.clone(),
             self_advertise: cfg.extras.self_advertise,
             modules_disabled: cfg.extras.modules_disabled.clone(),
+            node_variant: Some(if cfg.extras.minimal {
+                crate::releases::VARIANT_MINIMAL.into()
+            } else {
+                crate::releases::VARIANT_STANDARD.into()
+            }),
         };
         control::write_desired(&cfg.root, &d).map_err(|e| {
             format!("Cannot write {}: {e}", control::dir(&cfg.root).join(control::DESIRED_FILE).display())

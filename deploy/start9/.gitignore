@@ -1,5 +1,6 @@
 *.s9pk
 image.tar
+docker-images/*.tar
 scripts/embassy.js
 LICENSE
 icon.png

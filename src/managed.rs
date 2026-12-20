@@ -354,6 +354,8 @@ impl Console {
                 tor_proxy: self.settings.tor_proxy.clone(),
                 self_advertise: self.settings.self_advertise,
                 modules_disabled: self.settings.modules_disabled.clone(),
+                minimal: self.settings.node_variant_effective() == releases::VARIANT_MINIMAL,
+                profile_document: None,
             },
         }
     }
@@ -2206,6 +2208,7 @@ pub async fn modules_json(state: &Shared) -> Value {
         g.console.is_managed(),
         &g.console.settings.modules_disabled,
         &g.loaded_modules,
+        g.console.settings.node_variant_effective() == releases::VARIANT_MINIMAL,
     )
 }
 
@@ -2214,7 +2217,7 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
     if !crate::modules::is_valid_module_name(name) {
         return err(400, "Invalid module name.");
     }
-    let (managed, unreadable, root, platform, rpc_addr, connected) = {
+    let (managed, unreadable, root, platform, rpc_addr, connected, minimal) = {
         let g = state.read().await;
         (
             g.console.is_managed(),
@@ -2223,6 +2226,7 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
             g.console.platform(),
             g.rpc_addr.clone(),
             g.snapshot.connected,
+            g.console.settings.node_variant_effective() == releases::VARIANT_MINIMAL,
         )
     };
     if !managed {
@@ -2230,6 +2234,9 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
     }
     if unreadable {
         return err(500, "console.json could not be read, so it was left unchanged.");
+    }
+    if minimal {
+        return err(409, "BLVM Minimal does not load modules.");
     }
     match action {
         "install" => {
@@ -2244,7 +2251,9 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
                         crate::state::stamp_power(&mut g);
                     }
                     if connected {
-                        let _ = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await;
+                        if let Err(e) = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await {
+                            return err(502, format!("{name} was installed, but the node did not load it: {e}"));
+                        }
                     }
                     (200, json!({ "ok": true, "module": rec }))
                 }
@@ -2262,7 +2271,9 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
                 crate::state::stamp_power(&mut g);
             }
             if connected {
-                let _ = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await;
+                if let Err(e) = crate::rpc::call_params(&rpc_addr, "loadmodule", json!([name])).await {
+                    return err(502, format!("Could not load {name}: {e}"));
+                }
             }
             (200, json!({ "ok": true }))
         }
@@ -2279,13 +2290,17 @@ pub async fn module_action(state: &Shared, action: &str, name: &str) -> (u16, Va
                 crate::state::stamp_power(&mut g);
             }
             if connected {
-                let _ = crate::rpc::call_params(&rpc_addr, "unloadmodule", json!([name])).await;
+                if let Err(e) = crate::rpc::call_params(&rpc_addr, "unloadmodule", json!([name])).await {
+                    return err(502, format!("Could not unload {name}: {e}"));
+                }
             }
             (200, json!({ "ok": true }))
         }
         "remove" => {
             if connected {
-                let _ = crate::rpc::call_params(&rpc_addr, "unloadmodule", json!([name])).await;
+                if let Err(e) = crate::rpc::call_params(&rpc_addr, "unloadmodule", json!([name])).await {
+                    return err(502, format!("Could not unload {name}: {e}"));
+                }
             }
             if let Err(e) = crate::modules::remove_module_files(&root, name) {
                 return err(500, e);

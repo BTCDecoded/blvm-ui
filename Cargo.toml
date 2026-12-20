@@ -31,6 +31,8 @@ maxminddb = { version = "0.32.0", features = ["mmap"] }
 # In-app node downloads (GitHub releases). rustls with bundled roots: no OpenSSL, nothing from the OS.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 sha2 = "0.10"
+# Overlay the profile document that shipped with the installed node.
+toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
