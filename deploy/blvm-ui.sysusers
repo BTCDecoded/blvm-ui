@@ -1,0 +1,3 @@
+# systemd-sysusers fragment. Install as /usr/lib/sysusers.d/blvm-ui.conf
+# Same account as the node packages, so a GUI-only install can start the unit.
+u blvm - "BLVM node" -

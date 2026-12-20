@@ -1,0 +1,23 @@
+blvm_ui_after_install() {
+  if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers blvm-ui.conf >/dev/null 2>&1 || \
+      systemd-sysusers /usr/lib/sysusers.d/blvm-ui.conf >/dev/null 2>&1 || true
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
+post_install() {
+  blvm_ui_after_install
+}
+
+post_upgrade() {
+  blvm_ui_after_install
+}
+
+post_remove() {
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+}
