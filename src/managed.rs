@@ -1077,6 +1077,7 @@ pub fn settings_json(c: &Console) -> Value {
         "max_peers": s.max_peers,
         "tor_proxy": s.tor_proxy,
         "self_advertise": s.self_advertise.unwrap_or(true),
+        "node_variant": s.node_variant_effective(),
         "child_env": s.child_env,
         "env_locked": c.eff.env_locked,
         "sources": {
@@ -1654,6 +1655,15 @@ async fn patch_settings_inner(state: &Shared, body: &Value) -> (u16, Value) {
                 Value::String(raw) if valid_proxy_url(raw.trim()) => s.tor_proxy = Some(raw.trim().to_string()),
                 _ => return err(400, "tor_proxy must be a proxy URL such as socks5h://127.0.0.1:9050 (or empty)."),
             },
+            "node_variant" => match v {
+                Value::Null => s.node_variant = None,
+                Value::String(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                    "blvm" | "standard" | "" => s.node_variant = Some(releases::VARIANT_STANDARD.into()),
+                    "blvm-minimal" | "minimal" => s.node_variant = Some(releases::VARIANT_MINIMAL.into()),
+                    _ => return err(400, "node_variant must be \"blvm\" or \"blvm-minimal\"."),
+                },
+                _ => return err(400, "node_variant must be \"blvm\" or \"blvm-minimal\"."),
+            },
             // Read-only or unknown: ignored, so the page can send back what it read.
             _ => {}
         }
@@ -2117,7 +2127,11 @@ pub async fn node_action(state: &Shared, action: &str) -> NodeOutcome {
 
 /// What GitHub says is newest, what is installed, and whether this console may install (design F).
 pub async fn releases_json(state: &Shared, force: bool) -> Value {
-    let (cache, channel, platform, record, pinned, managed, has_program, facts) = {
+    releases_json_for_variant(state, force, None).await
+}
+
+pub async fn releases_json_for_variant(state: &Shared, force: bool, variant_override: Option<&str>) -> Value {
+    let (cache, channel, platform, record, pinned, managed, has_program, facts, saved_variant) = {
         let g = state.read().await;
         let c = &g.console;
         // Is there a node program at all (here, or in the node container)? "Custom" is a program the installer
@@ -2133,13 +2147,19 @@ pub async fn releases_json(state: &Shared, force: bool) -> Value {
             c.is_managed(),
             has_program,
             c.node_facts(),
+            c.settings.node_variant_effective().to_string(),
         )
+    };
+    let variant = match variant_override.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => releases::normalize_variant(Some(v)).to_string(),
+        None => saved_variant,
     };
     let fetched = cache.get(force).await;
     let mut v = releases::info_json(&releases::InfoInputs {
         managed,
         channel: &channel,
         platform: &platform,
+        variant: &variant,
         installed: record.as_ref(),
         custom: record.is_none() && has_program,
         bin_pinned_by_env: pinned,
@@ -2488,7 +2508,14 @@ pub async fn diagnostics_json(state: &Shared) -> Value {
 }
 
 pub async fn console_release_json(state: &Shared, force: bool) -> Value {
-    let cache = state.read().await.console.console_releases.clone();
+    let (cache, channel, platform) = {
+        let g = state.read().await;
+        (
+            g.console.console_releases.clone(),
+            g.console.updates_channel(),
+            g.console.platform(),
+        )
+    };
     let fetched = cache.get(force).await;
     let current = format!("v{}", env!("CARGO_PKG_VERSION"));
     let latest = releases::latest(&fetched.releases);
@@ -2496,15 +2523,53 @@ pub async fn console_release_json(state: &Shared, force: bool) -> Value {
     let update_available = latest_tag
         .as_deref()
         .is_some_and(|tag| releases::version_gt(tag, &current));
+    let asset = latest.and_then(|r| crate::self_update::find_console_asset(r, &platform).map(|(a, _)| a));
+    let elig = crate::self_update::check_eligibility(&channel, &platform, None);
+    let can_self_update = elig.can_self_update && asset.is_some();
+    let self_update_reason = if !elig.can_self_update {
+        elig.reason
+    } else if latest.is_some() && asset.is_none() {
+        Some(format!("The newest release has no console build for {platform}."))
+    } else {
+        None
+    };
     json!({
         "current": current,
         "latest": latest_tag,
         "published_at": latest.and_then(|r| r.published_at),
         "notes_url": latest.map(|r| r.html_url.clone()),
+        "asset": asset.map(|a| json!({"name": a.name, "size": a.size, "platform": platform})),
         "update_available": update_available,
+        "can_self_update": can_self_update,
+        "self_update_reason": self_update_reason,
+        "channel": channel,
         "offline": fetched.error.is_some() && fetched.releases.is_empty(),
         "error": fetched.error,
     })
+}
+
+pub async fn console_self_update(state: &Shared, tag: Option<&str>) -> (u16, Value) {
+    let (cache, channel, platform) = {
+        let g = state.read().await;
+        (
+            g.console.console_releases.clone(),
+            g.console.updates_channel(),
+            g.console.platform(),
+        )
+    };
+    match crate::self_update::run_self_update(
+        &cache,
+        &channel,
+        &platform,
+        env!("CARGO_PKG_VERSION"),
+        tag,
+        None,
+    )
+    .await
+    {
+        Ok(v) => (200, v),
+        Err((code, msg)) => (code, json!({ "ok": false, "error": msg })),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

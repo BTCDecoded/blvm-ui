@@ -22,7 +22,7 @@
 //! program goes into the shared `<root>/bin/` and the node is restarted through the same `Agent` calls.
 
 use crate::agent::{parse_version_output, Agent, ProcState};
-use crate::releases::{self, asset_name, net_error, InstalledRecord, Release};
+use crate::releases::{self, net_error, InstalledRecord, Release};
 use crate::state::{stamp_power, Shared};
 use crate::sysinfo;
 use serde::Serialize;
@@ -223,7 +223,19 @@ pub async fn begin_with(state: &Shared, kind: Kind, tag_in: Option<&str>, downgr
 /// run still refuses a program that aborts on this computer's page size, so nothing wrong can be installed; the
 /// escape hatch is for a newer release that does support the page size.
 pub async fn begin_forced(state: &Shared, kind: Kind, tag_in: Option<&str>, downgrade: bool, force: bool) -> (u16, Value) {
-    let (agent, channel, platform, root, cell, cache, timings, pinned, switching, managed, facts) = {
+    begin_with_variant(state, kind, tag_in, None, downgrade, force).await
+}
+
+/// [`begin_forced`], optionally choosing the binary variant (`"blvm"` standard or `"blvm-minimal"`).
+pub async fn begin_with_variant(
+    state: &Shared,
+    kind: Kind,
+    tag_in: Option<&str>,
+    variant_in: Option<&str>,
+    downgrade: bool,
+    force: bool,
+) -> (u16, Value) {
+    let (agent, channel, platform, root, cell, cache, timings, pinned, switching, managed, facts, saved_variant) = {
         let g = state.read().await;
         let c = &g.console;
         (
@@ -238,7 +250,12 @@ pub async fn begin_forced(state: &Shared, kind: Kind, tag_in: Option<&str>, down
             c.switch_active(),
             c.is_managed(),
             c.node_facts(),
+            c.settings.node_variant_effective().to_string(),
         )
+    };
+    let variant = match variant_in.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => releases::normalize_variant(Some(v)).to_string(),
+        None => saved_variant,
     };
     let Some(agent) = agent.filter(|_| managed) else {
         return refuse(400, "not_managed", "This console is not managing a node.");
@@ -282,11 +299,11 @@ pub async fn begin_forced(state: &Shared, kind: Kind, tag_in: Option<&str>, down
         }
     };
     if let Some(rec) = &installed {
-        if rec.tag == tag {
+        if rec.tag == tag && rec.variant_id() == variant {
             let msg = if tag_in.is_none() && kind == Kind::Update {
                 format!("You already have the newest release ({tag}).")
             } else {
-                format!("{tag} is already installed.")
+                format!("{tag} ({variant}) is already installed.")
             };
             return refuse(400, "up_to_date", msg);
         }
@@ -327,7 +344,7 @@ pub async fn begin_forced(state: &Shared, kind: Kind, tag_in: Option<&str>, down
     }
     let job = cell.lock().unwrap().clone();
     let st = Arc::clone(state);
-    let ctx = Ctx { state: st, cell, id, tag, root, platform, cache, agent, timings };
+    let ctx = Ctx { state: st, cell, id, tag, variant, root, platform, cache, agent, timings };
     tokio::spawn(async move { ctx.run().await });
     {
         let mut g = state.write().await;
@@ -343,6 +360,7 @@ struct Ctx {
     cell: JobCell,
     id: u64,
     tag: String,
+    variant: String,
     root: PathBuf,
     platform: String,
     cache: Arc<releases::Cache>,
@@ -406,11 +424,16 @@ impl Ctx {
     async fn phases(&self) -> Result<(), Fail> {
         // ---- download
         let release = self.cache.release(&self.tag).await.map_err(Fail::plain)?;
-        let name = asset_name(&self.tag, &self.platform);
-        let asset = release
-            .asset(&name)
-            .ok_or_else(|| Fail::plain(format!("{} has no build for {}.", self.tag, self.platform)))?
+        let asset = releases::find_variant_asset(&release, &self.platform, &self.variant)
+            .ok_or_else(|| {
+                if self.variant == releases::VARIANT_MINIMAL {
+                    Fail::plain(format!("{} has no blvm-minimal build for {}.", self.tag, self.platform))
+                } else {
+                    Fail::plain(format!("{} has no build for {}.", self.tag, self.platform))
+                }
+            })?
             .clone();
+        let name = asset.name.clone();
         if asset.size > MAX_DOWNLOAD {
             return Err(Fail::plain(format!(
                 "The download is {} MB, more than the {} MB allowed, so it was not fetched.",
@@ -428,8 +451,8 @@ impl Ctx {
         let stage = self.staging();
         let _ = std::fs::remove_dir_all(&stage);
         std::fs::create_dir_all(&stage).map_err(|e| Fail::plain(format!("Cannot create {}: {e}", stage.display())))?;
-        let staged = stage.join(&name);
-        let (sha, got) = self.download(&client, &asset.url, &staged).await?;
+        let staged_download = stage.join(&name);
+        let (sha, got) = self.download(&client, &asset.url, &staged_download).await?;
         if asset.size > 0 && got != asset.size {
             return Err(Fail::plain(format!(
                 "The download is incomplete ({got} of {} bytes). Nothing was installed.",
@@ -442,7 +465,7 @@ impl Ctx {
         self.touch().await;
         let expected = self.expected_checksum(&client, &release, &name).await?;
         if expected == sha {
-            tracing::info!(tag = %self.tag, asset = %name, sha256 = %sha, "installer: checksum matches the release's published checksum");
+            tracing::info!(tag = %self.tag, variant = %self.variant, asset = %name, sha256 = %sha, "installer: checksum matches the release's published checksum");
         }
         if expected != sha {
             return Err(Fail::plain(format!(
@@ -452,20 +475,43 @@ impl Ctx {
             )));
         }
 
+        // Extract binary if the release asset is a tarball or zip archive (e.g. blvm-minimal release archives).
+        let staged = if name.ends_with(".tar.gz") || name.ends_with(".zip") {
+            extract_archive_binary(&staged_download, &stage, &self.variant, &self.platform)
+                .map_err(Fail::plain)?
+        } else {
+            staged_download
+        };
+
         // ---- test
         self.set("test");
         self.touch().await;
         make_executable(&staged).map_err(|e| Fail::plain(format!("Cannot make the new program executable: {e}")))?;
         let version = test_run(&staged, self.timings.test_timeout, &self.platform).await.map_err(Fail::plain)?;
-        tracing::info!(tag = %self.tag, version, "installer: staged program runs");
+        tracing::info!(tag = %self.tag, variant = %self.variant, version, "installer: staged program runs");
 
         // ---- install
         self.set("install");
         self.touch().await;
         let was_active = self.agent.state().is_active();
-        let swap = install_files(&self.root, &self.tag, &name, &sha, &staged).map_err(Fail::plain)?;
+        // On Windows, a running executable locks its own file path against rename/replace, so stop it before swap.
+        #[cfg(windows)]
+        if was_active {
+            self.agent.cancel_restart();
+            self.agent.request_stop();
+            if !self.agent.wait_inactive(self.agent.stop_limit()).await {
+                return Err(Fail::plain(
+                    "The running node did not stop in time to replace the Windows executable. Stop it and retry.",
+                ));
+            }
+        }
+        let swap = install_files(&self.root, &self.tag, &self.variant, &name, &sha, &staged).map_err(Fail::plain)?;
         {
             let mut g = self.state.write().await;
+            g.console.settings.node_variant = Some(self.variant.clone());
+            if let Some(dir) = &g.console.state_dir {
+                let _ = crate::settings::save_console(dir, &g.console.settings);
+            }
             g.console.reresolve();
             stamp_power(&mut g);
         }
@@ -533,18 +579,25 @@ impl Ctx {
 
     /// The release's own hash for the downloaded file.
     async fn expected_checksum(&self, client: &reqwest::Client, release: &Release, name: &str) -> Result<String, Fail> {
-        let per_platform = format!("SHA256SUMS-blvm-{}", self.platform);
-        let candidates = [("checksums.sha256", name), (per_platform.as_str(), "blvm")];
+        let per_platform = format!("SHA256SUMS-{}-{}", self.variant, self.platform);
+        let exe_entry = format!("{}.exe", self.variant);
+        let candidates = [
+            ("checksums.sha256", vec![name, self.variant.as_str(), exe_entry.as_str()]),
+            ("SHA256SUMS", vec![name, self.variant.as_str(), exe_entry.as_str()]),
+            (per_platform.as_str(), vec![name, self.variant.as_str(), exe_entry.as_str()]),
+        ];
         let mut last_error: Option<String> = None;
-        for (file, entry) in candidates {
+        for (file, entries) in candidates {
             let Some(a) = release.asset(file) else { continue };
             if !self.cache.source().download_url_ok(&a.url) {
                 continue;
             }
             match fetch_text(client, &a.url).await {
                 Ok(text) => {
-                    if let Some(h) = find_hash(&text, entry) {
-                        return Ok(h);
+                    for entry in entries {
+                        if let Some(h) = find_hash(&text, entry) {
+                            return Ok(h);
+                        }
                     }
                 }
                 Err(e) => last_error = Some(e),
@@ -628,6 +681,7 @@ impl Ctx {
             cell: Arc::clone(&self.cell),
             id: self.id,
             tag: self.tag.clone(),
+            variant: self.variant.clone(),
             root: self.root.clone(),
             platform: self.platform.clone(),
             cache: Arc::clone(&self.cache),
@@ -854,6 +908,70 @@ fn spawn_problem(e: &std::io::Error, platform: &str) -> String {
     }
 }
 
+fn extract_archive_binary(archive: &Path, stage_dir: &Path, variant: &str, platform: &str) -> Result<PathBuf, String> {
+    let out_dir = stage_dir.join("extracted");
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot prepare extraction folder: {e}"))?;
+    let name = archive.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.ends_with(".tar.gz") {
+        let status = std::process::Command::new("tar")
+            .args(["-xzf"])
+            .arg(archive)
+            .arg("-C")
+            .arg(&out_dir)
+            .status()
+            .map_err(|e| format!("Cannot run tar to extract {name}: {e}"))?;
+        if !status.success() {
+            return Err(format!("tar failed to extract {name}."));
+        }
+    } else if name.ends_with(".zip") {
+        #[cfg(windows)]
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                    archive.display().to_string().replace('\'', "''"),
+                    out_dir.display().to_string().replace('\'', "''"),
+                ),
+            ])
+            .status()
+            .map_err(|e| format!("Cannot extract {name}: {e}"))?;
+        #[cfg(not(windows))]
+        let status = std::process::Command::new("unzip")
+            .args(["-o"])
+            .arg(archive)
+            .arg("-d")
+            .arg(&out_dir)
+            .status()
+            .map_err(|e| format!("Cannot run unzip to extract {name}: {e}"))?;
+        if !status.success() {
+            return Err(format!("Failed to extract {name}."));
+        }
+    } else {
+        return Ok(archive.to_path_buf());
+    }
+
+    let want = if platform.starts_with("windows-") {
+        format!("{variant}.exe")
+    } else {
+        variant.to_string()
+    };
+    let mut stack = vec![out_dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().and_then(|n| n.to_str()) == Some(want.as_str()) {
+                return Ok(p);
+            }
+        }
+    }
+    Err(format!("Archive {name} did not contain {want}."))
+}
+
 // ---- files ---------------------------------------------------------------------------------------
 
 #[cfg(unix)]
@@ -870,40 +988,59 @@ fn symlink_swap(dir: &Path, link: &str, target: &Path) -> std::io::Result<()> {
 }
 #[cfg(not(unix))]
 fn symlink_swap(dir: &Path, link: &str, target: &Path) -> std::io::Result<()> {
-    let tmp = dir.join(format!(".{link}.swap"));
+    let tmp = dir.join(format!(".{link}.swap{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
     std::fs::copy(dir.join(target), &tmp)?;
-    std::fs::rename(&tmp, dir.join(link))
+    let dst = dir.join(link);
+    if let Err(e) = std::fs::rename(&tmp, &dst) {
+        let _ = std::fs::remove_file(&dst);
+        std::fs::rename(&tmp, &dst).map_err(|_| e)?;
+    }
+    Ok(())
 }
 
-/// Move the staged program into `bin/`, swap `bin/blvm` to it, write the record, prune old versions.
-fn install_files(root: &Path, tag: &str, asset: &str, sha: &str, staged: &Path) -> Result<Swap, String> {
+fn versioned_bin_name(variant: &str, tag: &str) -> String {
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    format!("{variant}-{tag}{ext}")
+}
+
+/// Move the staged program into `bin/`, swap `bin/blvm` (or `bin/blvm.exe`) to it, write the record, prune old versions.
+fn install_files(root: &Path, tag: &str, variant: &str, asset: &str, sha: &str, staged: &Path) -> Result<Swap, String> {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| format!("Cannot create {}: {e}", bin.display()))?;
-    let file_name = format!("blvm-{tag}");
+    let link_name = crate::settings::NODE_BIN_NAME;
+    let file_name = versioned_bin_name(variant, tag);
     // The staged file is already synced (see `download`); the folder must know the new name before a link
     // points at it.
-    std::fs::rename(staged, bin.join(&file_name)).map_err(|e| format!("Cannot place the new program: {e}"))?;
+    let dst_versioned = bin.join(&file_name);
+    if dst_versioned.exists() {
+        let _ = std::fs::remove_file(&dst_versioned);
+    }
+    std::fs::rename(staged, &dst_versioned).map_err(|e| format!("Cannot place the new program: {e}"))?;
     crate::fsutil::sync_dir(&bin).map_err(|e| format!("Cannot place the new program: {e}"))?;
 
-    let link = bin.join("blvm");
+    let link = bin.join(link_name);
     let prev_record = releases::read_installed(root);
     let prev_target = match std::fs::symlink_metadata(&link) {
         Ok(m) if m.file_type().is_symlink() => std::fs::read_link(&link).ok(),
         Ok(m) if m.is_file() => {
-            // A program somebody put there by hand: keep it, and be able to go back to it.
-            let kept = PathBuf::from("blvm-previous-file");
-            std::fs::rename(&link, bin.join(&kept)).map_err(|e| format!("Cannot keep the old program: {e}"))?;
+            // On Windows (no symlinks) or a hand-placed file on Unix: keep it so rollback restores it.
+            let kept = PathBuf::from(if cfg!(windows) { "blvm-previous-file.exe" } else { "blvm-previous-file" });
+            let kept_path = bin.join(&kept);
+            let _ = std::fs::remove_file(&kept_path);
+            std::fs::rename(&link, &kept_path).map_err(|e| format!("Cannot keep the old program: {e}"))?;
             Some(kept)
         }
         _ => None,
     };
-    symlink_swap(&bin, "blvm", Path::new(&file_name)).map_err(|e| format!("Cannot switch to the new program: {e}"))?;
+    symlink_swap(&bin, link_name, Path::new(&file_name)).map_err(|e| format!("Cannot switch to the new program: {e}"))?;
     let rec = InstalledRecord {
         tag: tag.to_string(),
         asset: asset.to_string(),
         sha256: sha.to_string(),
         installed_at: crate::persist::unix_now(),
         previous_tag: prev_record.as_ref().map(|r| r.tag.clone()).filter(|t| t != tag),
+        variant: Some(variant.to_string()),
     };
     releases::write_installed(root, &rec).map_err(|e| format!("Cannot write installed.json: {e}"))?;
     let swap = Swap { prev_target, prev_record };
@@ -911,32 +1048,36 @@ fn install_files(root: &Path, tag: &str, asset: &str, sha: &str, staged: &Path) 
     Ok(swap)
 }
 
-/// Keep the current and the previous version on disk, delete the rest of `bin/blvm-v*`.
+/// Keep the current and the previous version on disk, delete the rest of `bin/blvm-v*` / `bin/blvm-minimal-v*`.
 fn prune(bin: &Path, current: &InstalledRecord, swap: &Swap) {
-    let mut keep: Vec<String> = vec![format!("blvm-{}", current.tag)];
+    let mut keep: Vec<String> = vec![versioned_bin_name(current.variant_id(), &current.tag)];
     if let Some(p) = &current.previous_tag {
-        keep.push(format!("blvm-{p}"));
+        keep.push(versioned_bin_name(current.variant_id(), p));
+        keep.push(versioned_bin_name(releases::VARIANT_STANDARD, p));
+        keep.push(versioned_bin_name(releases::VARIANT_MINIMAL, p));
     }
     if let Some(t) = swap.prev_target.as_ref().and_then(|t| t.file_name()) {
         keep.push(t.to_string_lossy().into_owned());
     }
-    keep.truncate(KEEP_VERSIONS + 1);
+    keep.truncate(KEEP_VERSIONS + 3);
     let Ok(rd) = std::fs::read_dir(bin) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with("blvm-v") && !keep.contains(&name) && e.file_type().is_ok_and(|t| t.is_file()) {
+        let is_versioned = name.starts_with("blvm-v") || name.starts_with("blvm-minimal-v");
+        if is_versioned && !keep.contains(&name) && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
     }
 }
 
-/// Undo [`install_files`]: `bin/blvm` and `installed.json` as they were.
+/// Undo [`install_files`]: `bin/blvm` (or `bin/blvm.exe`) and `installed.json` as they were.
 fn restore_files(root: &Path, swap: &Swap) -> Result<(), String> {
     let bin = root.join("bin");
+    let link_name = crate::settings::NODE_BIN_NAME;
     match &swap.prev_target {
-        Some(t) => symlink_swap(&bin, "blvm", t).map_err(|e| e.to_string())?,
+        Some(t) => symlink_swap(&bin, link_name, t).map_err(|e| e.to_string())?,
         None => {
-            let _ = std::fs::remove_file(bin.join("blvm"));
+            let _ = std::fs::remove_file(bin.join(link_name));
         }
     }
     match &swap.prev_record {
@@ -2049,7 +2190,7 @@ mod tests {
         std::fs::write(&staged, script(VER, None)).unwrap();
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
         let before = crate::fsutil::sync_count();
-        install_files(&root, "v0.1.60", "blvm-0.1.60-linux-x86_64", &"ab".repeat(32), &staged).unwrap();
+        install_files(&root, "v0.1.60", releases::VARIANT_STANDARD, "blvm-0.1.60-linux-x86_64", &"ab".repeat(32), &staged).unwrap();
         // bin/ after the rename, bin/ after the link swap, then installed.json (file + folder).
         assert!(crate::fsutil::sync_count() >= before + 4, "only {} flushes", crate::fsutil::sync_count() - before);
         assert!(root.join("bin/blvm").exists());

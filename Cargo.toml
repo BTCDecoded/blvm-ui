@@ -1,6 +1,6 @@
 [package]
 name = "blvm-ui-next"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 authors = ["Bitcoin Commons Contributors"]
 description = "Commons Node: operator console for BLVM, its forks, and Bitcoin Commons nodes"

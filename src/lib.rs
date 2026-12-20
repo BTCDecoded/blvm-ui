@@ -15,6 +15,7 @@ pub mod persist;
 pub mod procinfo;
 pub mod releases;
 pub mod rpc;
+pub mod self_update;
 pub mod settings;
 pub mod signals;
 pub mod state;

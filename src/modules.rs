@@ -51,11 +51,11 @@ pub struct InstalledModuleView {
     pub pages: Vec<String>,
 }
 
-const LINUX_PLATFORMS: &[&str] = &["linux-x86_64", "linux-aarch64"];
+const MODULE_PLATFORMS: &[&str] = &["linux-x86_64", "linux-aarch64", "windows-x86_64"];
 
 /// Known Bitcoin Commons modules. Mining modules expose the `"mining"` sidebar page.
 pub fn builtin_index() -> Vec<ModuleIndexEntry> {
-    let linux = || LINUX_PLATFORMS.iter().map(|s| (*s).to_string()).collect();
+    let supported = || MODULE_PLATFORMS.iter().map(|s| (*s).to_string()).collect();
     vec![
         ModuleIndexEntry {
             name: "blvm-stratum-v2".into(),
@@ -65,7 +65,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "mining".into(),
             pages: vec!["mining".into()],
             ports: vec![3333],
-            platforms: linux(),
+            platforms: supported(),
             coming_soon: false,
         },
         ModuleIndexEntry {
@@ -76,8 +76,8 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "mining".into(),
             pages: vec!["mining".into()],
             ports: vec![],
-            platforms: linux(),
-            coming_soon: false,
+            platforms: supported(),
+            coming_soon: true,
         },
         ModuleIndexEntry {
             name: "blvm-datum".into(),
@@ -87,7 +87,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "mining".into(),
             pages: vec!["mining".into()],
             ports: vec![],
-            platforms: linux(),
+            platforms: supported(),
             coming_soon: false,
         },
         ModuleIndexEntry {
@@ -98,7 +98,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "tools".into(),
             pages: vec![],
             ports: vec![],
-            platforms: linux(),
+            platforms: supported(),
             coming_soon: false,
         },
         ModuleIndexEntry {
@@ -109,7 +109,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "notifications".into(),
             pages: vec![],
             ports: vec![],
-            platforms: linux(),
+            platforms: supported(),
             coming_soon: false,
         },
         ModuleIndexEntry {
@@ -120,7 +120,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "indexing".into(),
             pages: vec![],
             ports: vec![],
-            platforms: linux(),
+            platforms: supported(),
             coming_soon: false,
         },
         ModuleIndexEntry {
@@ -131,7 +131,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "sync".into(),
             pages: vec![],
             ports: vec![],
-            platforms: linux(),
+            platforms: supported(),
             coming_soon: false,
         },
         ModuleIndexEntry {
@@ -142,7 +142,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             category: "governance".into(),
             pages: vec![],
             ports: vec![],
-            platforms: linux(),
+            platforms: supported(),
             coming_soon: false,
         },
     ]
@@ -321,22 +321,25 @@ pub async fn install_module(
     }
 
     let mod_dir = modules_root(data_root).join(name);
+    let existed = mod_dir.exists();
     std::fs::create_dir_all(&mod_dir)
         .map_err(|e| format!("Cannot create module folder {}: {e}", mod_dir.display()))?;
 
-    let mut version = "configured".to_string();
-    let mut asset_name_saved = None;
-    let mut sha_saved = None;
-
-    if download_release {
-        if let Ok(Some((tag, asset_name, sha))) =
-            try_download_module_release(&entry, platform, &mod_dir).await
-        {
-            version = tag;
-            asset_name_saved = Some(asset_name);
-            sha_saved = Some(sha);
+    let (version, asset_name_saved, sha_saved) = if download_release {
+        let api_url = format!("https://api.github.com/repos/{}/releases/latest", entry.repo);
+        let dl_prefix = format!("https://github.com/{}/releases/download/", entry.repo);
+        match download_module_from(&entry, platform, &mod_dir, &api_url, &dl_prefix).await {
+            Ok((tag, asset_name, sha)) => (tag, Some(asset_name), Some(sha)),
+            Err(e) => {
+                if !existed {
+                    let _ = std::fs::remove_dir_all(&mod_dir);
+                }
+                return Err(e);
+            }
         }
-    }
+    } else {
+        ("offline-test".to_string(), None, None)
+    };
 
     let rec = InstalledModuleRecord {
         name: name.to_string(),
@@ -369,40 +372,87 @@ pub fn remove_module_files(data_root: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn try_download_module_release(
+/// Match real BTCDecoded module asset names (`<name>-x86_64-linux`, `<name>-aarch64-linux`,
+/// `<name>-x86_64-windows.exe`) as well as `<name>-<ver>-linux-x86_64` / `<name>-linux-x86_64`.
+pub fn module_asset_matches(asset_name: &str, module_name: &str, platform: &str) -> bool {
+    let lower = asset_name.to_ascii_lowercase();
+    if lower.ends_with(".sha256")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".asc")
+        || lower.ends_with(".sig")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".zip")
+    {
+        return false;
+    }
+    let prefix = format!("{}-", module_name.to_ascii_lowercase());
+    if !lower.starts_with(&prefix) {
+        return false;
+    }
+    let suffixes: &[&str] = match platform {
+        "linux-x86_64" => &["-x86_64-linux", "-linux-x86_64"],
+        "linux-aarch64" => &["-aarch64-linux", "-linux-aarch64"],
+        "windows-x86_64" => &["-x86_64-windows.exe", "-windows-x86_64.exe"],
+        "macos-aarch64" => &["-aarch64-macos", "-macos-aarch64", "-aarch64-darwin"],
+        "macos-x86_64" => &["-x86_64-macos", "-macos-x86_64", "-x86_64-darwin"],
+        _ => return false,
+    };
+    suffixes.iter().any(|s| lower.ends_with(s))
+}
+
+async fn download_module_from(
     entry: &ModuleIndexEntry,
     platform: &str,
     dest_dir: &Path,
-) -> Result<Option<(String, String, String)>, String> {
-    let api_url = format!("https://api.github.com/repos/{}/releases/latest", entry.repo);
+    api_url: &str,
+    expected_dl_prefix: &str,
+) -> Result<(String, String, String), String> {
     let client = reqwest::Client::builder()
         .user_agent(format!("blvm-ui-next/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client.get(&api_url).send().await.map_err(|e| e.to_string())?;
+    let resp = client
+        .get(api_url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not check releases for {}: {e}", entry.title))?;
     if !resp.status().is_success() {
-        return Ok(None);
+        return Err(format!(
+            "{} has no published release on GitHub (HTTP {}).",
+            entry.title,
+            resp.status().as_u16()
+        ));
     }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid release metadata for {}: {e}", entry.title))?;
     let tag = v
         .get("tag_name")
         .and_then(Value::as_str)
-        .unwrap_or("latest")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("Release metadata for {} is missing a tag.", entry.title))?
         .to_string();
-    let assets = v.get("assets").and_then(Value::as_array);
-    let Some(assets) = assets else {
-        return Ok(Some((tag, String::new(), String::new())));
-    };
-    let expected_prefix = format!("{}-", entry.name);
-    let chosen = assets.iter().find(|a| {
-        a.get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|n| n.starts_with(&expected_prefix) && n.contains(platform) && !n.ends_with(".sha256"))
-    });
-    let Some(asset) = chosen else {
-        return Ok(None);
-    };
+    let assets = v
+        .get("assets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("Release {tag} for {} has no downloadable files.", entry.title))?;
+
+    let asset = assets
+        .iter()
+        .find(|a| {
+            a.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| module_asset_matches(n, &entry.name, platform))
+        })
+        .ok_or_else(|| {
+            format!(
+                "{} {tag} has no binary for {platform}. Nothing was installed.",
+                entry.title
+            )
+        })?;
+
     let asset_name = asset
         .get("name")
         .and_then(Value::as_str)
@@ -412,18 +462,63 @@ async fn try_download_module_release(
         .get("browser_download_url")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let expected_dl = format!("https://github.com/{}/releases/download/", entry.repo);
-    if !url.starts_with(&expected_dl) {
+    if !url.starts_with(expected_dl_prefix) {
         return Err("Refusing module download outside the official repository.".into());
     }
+
+    // Require a published checksum file on the same release and verify the downloaded bytes.
+    let checksum_asset = assets
+        .iter()
+        .find(|a| {
+            a.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| {
+                    matches!(
+                        n.to_ascii_lowercase().as_str(),
+                        "sha256sums.txt" | "checksums.sha256" | "sha256sums"
+                    )
+                })
+        })
+        .ok_or_else(|| {
+            format!(
+                "{} {tag} has no SHA-256 checksum file, so it was not installed.",
+                entry.title
+            )
+        })?;
+    let checksum_url = checksum_asset
+        .get("browser_download_url")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !checksum_url.starts_with(expected_dl_prefix) {
+        return Err("Refusing module checksum outside the official repository.".into());
+    }
+    let checksum_text = client
+        .get(checksum_url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not download checksums for {}: {e}", entry.title))?
+        .error_for_status()
+        .map_err(|e| format!("Could not download checksums for {}: {e}", entry.title))?
+        .text()
+        .await
+        .map_err(|e| format!("Could not read checksums for {}: {e}", entry.title))?;
+    let expected_hash = crate::installer::find_hash(&checksum_text, &asset_name).ok_or_else(|| {
+        format!(
+            "{} {tag} checksums do not list {asset_name}, so it was not installed.",
+            entry.title
+        )
+    })?;
+
     let bytes = client
         .get(url)
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Could not download {asset_name}: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Could not download {asset_name}: {e}"))?
         .bytes()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Could not read {asset_name}: {e}"))?;
     if bytes.len() > 120 * 1024 * 1024 {
         return Err("Module binary exceeds 120 MB limit.".into());
     }
@@ -431,11 +526,21 @@ async fn try_download_module_release(
     let mut h = Sha256::new();
     h.update(&bytes);
     let digest = format!("{:x}", h.finalize());
+    if digest != expected_hash {
+        return Err(format!(
+            "Checksum mismatch for {asset_name} (expected {expected_hash}, got {digest}). Nothing was installed."
+        ));
+    }
 
-    let out_path = dest_dir.join(&entry.name);
+    let bin_filename = if platform.starts_with("windows-") {
+        format!("{}.exe", entry.name)
+    } else {
+        entry.name.clone()
+    };
+    let out_path = dest_dir.join(&bin_filename);
     crate::fsutil::write_atomic_bytes(&out_path, &bytes, Some(0o755))
         .map_err(|e| format!("Cannot write module binary: {e}"))?;
-    Ok(Some((tag, asset_name, digest)))
+    Ok((tag, asset_name, digest))
 }
 
 #[cfg(test)]
@@ -483,5 +588,119 @@ mod tests {
         assert!(!is_valid_module_name("a/b"));
         assert!(!is_valid_module_name(""));
         assert!(!is_valid_module_name("-bad"));
+    }
+
+    #[test]
+    fn module_asset_matcher_handles_real_btcdecoded_names() {
+        assert!(module_asset_matches("blvm-stratum-v2-x86_64-linux", "blvm-stratum-v2", "linux-x86_64"));
+        assert!(module_asset_matches("blvm-stratum-v2-aarch64-linux", "blvm-stratum-v2", "linux-aarch64"));
+        assert!(module_asset_matches("blvm-stratum-v2-x86_64-windows.exe", "blvm-stratum-v2", "windows-x86_64"));
+        assert!(module_asset_matches("blvm-datum-0.1.5-linux-x86_64", "blvm-datum", "linux-x86_64"));
+        assert!(!module_asset_matches("sha256sums.txt", "blvm-stratum-v2", "linux-x86_64"));
+        assert!(!module_asset_matches("blvm-stratum-v2-x86_64-linux.sha256", "blvm-stratum-v2", "linux-x86_64"));
+        assert!(!module_asset_matches("blvm-stratum-v2-aarch64-linux", "blvm-stratum-v2", "linux-x86_64"));
+    }
+
+    #[tokio::test]
+    async fn download_verifies_sha256_and_fails_closed() {
+        use sha2::{Digest, Sha256};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let payload = b"#!/bin/sh\necho fake-module\n".to_vec();
+        let mut h = Sha256::new();
+        h.update(&payload);
+        let good_sha = format!("{:x}", h.finalize());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let base_srv = base.clone();
+        let payload_dl = payload.clone();
+        let good_sums = format!("{good_sha}  blvm-zmq-x86_64-linux\n");
+        let bad_sums = format!("{}  blvm-zmq-x86_64-linux\n", "0".repeat(64));
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                let (ct, body): (&str, Vec<u8>) = match path {
+                    "/ok/latest" => (
+                        "application/json",
+                        serde_json::to_vec(&serde_json::json!({
+                            "tag_name": "v0.1.7",
+                            "assets": [
+                                {"name": "blvm-zmq-x86_64-linux", "browser_download_url": format!("{base_srv}/dl/blvm-zmq-x86_64-linux")},
+                                {"name": "sha256sums.txt", "browser_download_url": format!("{base_srv}/dl/sha256sums.txt")}
+                            ]
+                        })).unwrap(),
+                    ),
+                    "/bad/latest" => (
+                        "application/json",
+                        serde_json::to_vec(&serde_json::json!({
+                            "tag_name": "v0.1.7",
+                            "assets": [
+                                {"name": "blvm-zmq-x86_64-linux", "browser_download_url": format!("{base_srv}/dl/blvm-zmq-x86_64-linux")},
+                                {"name": "sha256sums.txt", "browser_download_url": format!("{base_srv}/dl/bad-sums.txt")}
+                            ]
+                        })).unwrap(),
+                    ),
+                    "/dl/blvm-zmq-x86_64-linux" => ("application/octet-stream", payload_dl.clone()),
+                    "/dl/sha256sums.txt" => ("text/plain", good_sums.as_bytes().to_vec()),
+                    "/dl/bad-sums.txt" => ("text/plain", bad_sums.as_bytes().to_vec()),
+                    _ => ("text/plain", b"not found".to_vec()),
+                };
+                let status = if path == "/" { "404 Not Found" } else { "200 OK" };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("blvm-ui-mod-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let entry = find_entry("blvm-zmq").unwrap();
+
+        let (tag, asset, sha) = download_module_from(
+            &entry,
+            "linux-x86_64",
+            &root,
+            &format!("{base}/ok/latest"),
+            &format!("{base}/dl/"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tag, "v0.1.7");
+        assert_eq!(asset, "blvm-zmq-x86_64-linux");
+        assert_eq!(sha, good_sha);
+        assert!(root.join("blvm-zmq").is_file());
+
+        // Bad checksum must fail closed.
+        let err = download_module_from(
+            &entry,
+            "linux-x86_64",
+            &root,
+            &format!("{base}/bad/latest"),
+            &format!("{base}/dl/"),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("Checksum mismatch"), "got: {err}");
+
+        // Commons Pool is marked coming_soon until it ships a release.
+        let pool_err = install_module(&root, "blvm-commons-pool", "linux-x86_64", false)
+            .await
+            .unwrap_err();
+        assert!(pool_err.contains("no release yet"), "got: {pool_err}");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

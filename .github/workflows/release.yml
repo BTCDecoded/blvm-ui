@@ -164,6 +164,8 @@ jobs:
           SOURCE_COMMIT: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REQUIRE_RPM: "1"
+          FETCH_GEOIP: "1"
+          REQUIRE_GEOIP: "1"
         run: |
           chmod +x scripts/package-release.sh staged/linux-x86_64/blvm-ui-next staged/linux-aarch64/blvm-ui-next
           scripts/package-release.sh "${{ steps.tag.outputs.tag }}" dist-release
@@ -199,6 +201,8 @@ jobs:
               exit 1
             fi
           done
+          tar -tzf "dist-release/blvm-ui-${TAG}-linux-x86_64.tar.gz" | grep -q 'geo/dbip-country-lite\.mmdb$'
+          dpkg-deb -c "dist-release/blvm-ui_${VER}_amd64.deb" | grep -q '/usr/share/blvm-ui/geo/dbip-country-lite\.mmdb$'
           (cd dist-release && sha256sum -c checksums.sha256)
 
       - name: Upload assets to GitHub Release
@@ -217,3 +221,20 @@ jobs:
               --title "Commons Node ${VER}" \
               --generate-notes
           fi
+
+      - name: Notify website of new release (optional DISPATCH_TOKEN)
+        if: startsWith(steps.tag.outputs.tag, 'v')
+        env:
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VER: ${{ steps.tag.outputs.version }}
+        run: |
+          if [ -z "${DISPATCH_TOKEN}" ]; then
+            echo "DISPATCH_TOKEN not configured; website scheduled refresh will pick up ${TAG}."
+            exit 0
+          fi
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
+            "https://api.github.com/repos/BTCDecoded/website/dispatches" \
+            -d "{\"event_type\":\"blvm-ui-release\",\"client_payload\":{\"tag\":\"${TAG}\",\"version\":\"${VER}\"}}"
