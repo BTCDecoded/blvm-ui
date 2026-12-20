@@ -412,8 +412,9 @@ body {
   color: var(--color-muted);
 }
 .ui-input {
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
-  flex: 1 1 12rem;
   border: 1px solid var(--color-line);
   border-radius: 0.65rem;
   background: rgb(5 5 5 / 0.7);
@@ -422,6 +423,13 @@ body {
   color: var(--color-cream);
   outline: none;
   transition: border-color 0.15s;
+}
+/* Row layouts (Add Peer, logs filter) still grow the field. Column forms must not: a 12rem
+   flex-basis there becomes height, which made the login password box huge. */
+.flex:not(.flex-col) > .ui-input,
+.log-tools > .ui-input {
+  width: auto;
+  flex: 1 1 12rem;
 }
 .ui-input::placeholder {
   color: var(--color-faint);

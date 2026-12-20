@@ -1,9 +1,12 @@
 //! Official node releases: what GitHub says is the newest, what this computer can run, and what the
 //! installer has put in `<root>/bin/` (managed-node design D, F, M).
 //!
-//! * [`Cache`] asks `GET repos/BTCDecoded/blvm/releases?per_page=10` (no token, `User-Agent` set), keeps the
+//! * [`Cache`] asks `GET repos/BTCDecoded/blvm/releases?per_page=100` (no token, `User-Agent` set), pages
+//!   until a usable release appears or GitHub runs out, keeps the
 //!   answer for ten minutes in memory and in `<state_dir>/releases.json`, and when GitHub cannot be reached
 //!   hands out the last answer marked stale (or nothing, with the reason).
+//!   Final releases and release-candidate pre-releases (`-rc`, `-rc.7`) are usable. Beta and other
+//!   pre-releases stay out. A newer candidate overrides an older final.
 //! * [`platform`] names the asset this computer can run: `linux-x86_64`, `linux-aarch64`,
 //!   `windows-x86_64`, or `unsupported` (there is no macOS build of the node). `BLVM_UI_PLATFORM`
 //!   overrides it, for testing the download path on another system.
@@ -280,8 +283,44 @@ pub fn version_key(tag: &str) -> Option<(u64, u64, u64)> {
     Some((a, b, c))
 }
 
+/// True for a release-candidate tag: `v0.3.0-rc.7`, `v0.1.60-rc1`.
+pub fn is_release_candidate(tag: &str) -> bool {
+    let bare = tag.trim().trim_start_matches('v');
+    let Some((_, rest)) = bare.split_once('-') else { return false };
+    let rest = rest.to_ascii_lowercase();
+    rest == "rc"
+        || rest.strip_prefix("rc.").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        || rest.strip_prefix("rc").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Candidate number from `-rc.7` / `-rc1`. `None` when the tag is not a release candidate.
+fn rc_number(tag: &str) -> Option<u64> {
+    if !is_release_candidate(tag) {
+        return None;
+    }
+    let bare = tag.trim().trim_start_matches('v');
+    let rest = bare.split_once('-')?.1.to_ascii_lowercase();
+    let n = rest.strip_prefix("rc.").or_else(|| rest.strip_prefix("rc")).unwrap_or("");
+    if n.is_empty() {
+        Some(0)
+    } else {
+        n.parse().ok()
+    }
+}
+
+/// Rank used to pick the newest usable release. A final tag beats a candidate of the same
+/// `major.minor.patch`; a higher candidate number beats a lower one.
+fn version_rank(tag: &str) -> Option<(u64, u64, u64, u64)> {
+    let (a, b, c) = version_key(tag)?;
+    let pre = match rc_number(tag) {
+        Some(n) => n,
+        None => u64::MAX,
+    };
+    Some((a, b, c, pre))
+}
+
 pub fn version_gt(a: &str, b: &str) -> bool {
-    match (version_key(a), version_key(b)) {
+    match (version_rank(a), version_rank(b)) {
         (Some(x), Some(y)) => x > y,
         _ => false,
     }
@@ -345,7 +384,27 @@ pub fn parse_rfc3339(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3600 + mi * 60 + se).ok()
 }
 
-/// Parse GitHub's list (or a single release object). Drafts and pre-releases are skipped.
+/// How many GitHub releases to ask for on each list page. GitHub's maximum is 100.
+const LIST_PER_PAGE: u32 = 100;
+/// Stop after this many pages so a flood of pre-releases cannot turn one check into dozens of requests.
+const LIST_MAX_PAGES: u32 = 5;
+
+/// How many items GitHub put on this list page, before drafts and unused pre-releases are dropped.
+fn release_page_len(body: &[u8]) -> Result<usize, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| "GitHub sent something that is not JSON.".to_string())?;
+    match v {
+        Value::Array(a) => Ok(a.len()),
+        Value::Object(o) if o.get("tag_name").is_some() => Ok(1),
+        Value::Object(o) => {
+            let msg = o.get("message").and_then(Value::as_str).unwrap_or("unexpected answer");
+            Err(format!("GitHub said: {msg}"))
+        }
+        _ => Err("GitHub sent an unexpected answer.".into()),
+    }
+}
+
+/// Parse GitHub's list (or a single release object). Drafts are skipped. Pre-releases are skipped
+/// unless the tag is a release candidate (`-rc`, `-rc.7`); those override an older final.
 pub fn parse_releases(body: &[u8]) -> Result<Vec<Release>, String> {
     let v: Value = serde_json::from_slice(body).map_err(|_| "GitHub sent something that is not JSON.".to_string())?;
     let items: Vec<Value> = match v {
@@ -359,12 +418,13 @@ pub fn parse_releases(body: &[u8]) -> Result<Vec<Release>, String> {
     };
     let mut out = Vec::new();
     for it in items {
-        if it.get("draft").and_then(Value::as_bool) == Some(true)
-            || it.get("prerelease").and_then(Value::as_bool) == Some(true)
-        {
+        if it.get("draft").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         let Some(tag) = it.get("tag_name").and_then(Value::as_str).and_then(normalize_tag) else { continue };
+        if it.get("prerelease").and_then(Value::as_bool) == Some(true) && !is_release_candidate(&tag) {
+            continue;
+        }
         let assets = it
             .get("assets")
             .and_then(Value::as_array)
@@ -543,8 +603,24 @@ impl Cache {
     }
 
     async fn fetch_list(&self) -> Result<Vec<Release>, String> {
-        let url = format!("{}?per_page=10", self.source.api_url.trim_end_matches('/'));
-        parse_releases(&self.get_body(&url).await?)
+        // Newest first. Betas are dropped, so a page of only beta tags is not "no releases":
+        // keep paging until a final or release-candidate tag appears or GitHub returns a short page.
+        let base = self.source.api_url.trim_end_matches('/');
+        let mut out = Vec::new();
+        for page in 1..=LIST_MAX_PAGES {
+            let url = format!("{base}?per_page={LIST_PER_PAGE}&page={page}");
+            let body = self.get_body(&url).await?;
+            let raw_len = release_page_len(&body)?;
+            for rel in parse_releases(&body)? {
+                if !out.iter().any(|r: &Release| r.tag == rel.tag) {
+                    out.push(rel);
+                }
+            }
+            if !out.is_empty() || raw_len < LIST_PER_PAGE as usize {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     async fn get_body(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -780,22 +856,33 @@ mod tests {
        "html_url":"https://github.com/BTCDecoded/blvm/releases/tag/v0.1.60",
        "assets":[{"name":"blvm-0.1.60-linux-x86_64","size":50067352,"browser_download_url":"https://github.com/BTCDecoded/blvm/releases/download/v0.1.60/blvm-0.1.60-linux-x86_64"},
                  {"name":"checksums.sha256","size":1502,"browser_download_url":"https://github.com/BTCDecoded/blvm/releases/download/v0.1.60/checksums.sha256"}]},
-      {"tag_name":"v0.1.61-rc1","draft":false,"prerelease":true,"assets":[]},
+      {"tag_name":"v0.1.61-rc1","draft":false,"prerelease":true,"published_at":"2026-10-13T03:33:10Z",
+       "html_url":"https://github.com/BTCDecoded/blvm/releases/tag/v0.1.61-rc1",
+       "assets":[{"name":"blvm-0.1.61-rc1-linux-x86_64","size":50000000,"browser_download_url":"https://github.com/BTCDecoded/blvm/releases/download/v0.1.61-rc1/blvm-0.1.61-rc1-linux-x86_64"}]},
+      {"tag_name":"v0.3.0-beta.1","draft":false,"prerelease":true,"assets":[]},
       {"tag_name":"v0.1.62","draft":true,"prerelease":false,"assets":[]},
       {"tag_name":"v0.1.59","draft":false,"prerelease":false,"assets":[]},
       {"tag_name":"../evil","draft":false,"prerelease":false,"assets":[]}
     ]"#;
 
     #[test]
-    fn github_json_is_parsed_and_drafts_prereleases_and_odd_tags_are_dropped() {
+    fn github_json_is_parsed_and_drafts_betas_and_odd_tags_are_dropped() {
         let r = parse_releases(SAMPLE.as_bytes()).unwrap();
-        assert_eq!(r.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(), vec!["v0.1.60", "v0.1.59"]);
+        assert_eq!(r.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(), vec!["v0.1.60", "v0.1.61-rc1", "v0.1.59"]);
         assert_eq!(r[0].published_at, Some(1_791_775_990));
         assert_eq!(r[0].assets.len(), 2);
         assert_eq!(r[0].asset("blvm-0.1.60-linux-x86_64").unwrap().size, 50_067_352);
-        assert_eq!(latest(&r).unwrap().tag, "v0.1.60");
+        assert_eq!(latest(&r).unwrap().tag, "v0.1.61-rc1");
         assert!(parse_releases(br#"{"message":"API rate limit exceeded"}"#).unwrap_err().contains("rate limit"));
         assert!(parse_releases(b"<html>").is_err());
+        assert_eq!(release_page_len(SAMPLE.as_bytes()).unwrap(), 6);
+        let only_rc = br#"[{"tag_name":"v0.3.0-rc.1","draft":false,"prerelease":true,"assets":[]}]"#;
+        assert_eq!(parse_releases(only_rc).unwrap()[0].tag, "v0.3.0-rc.1");
+        assert_eq!(release_page_len(only_rc).unwrap(), 1);
+        let only_beta = br#"[{"tag_name":"v0.3.0-beta.9","draft":false,"prerelease":true,"assets":[]}]"#;
+        assert!(parse_releases(only_beta).unwrap().is_empty());
+        assert!(is_release_candidate("v0.3.0-rc.7") && is_release_candidate("v0.1.61-rc1"));
+        assert!(!is_release_candidate("v0.3.0-beta.9") && !is_release_candidate("v0.1.81"));
     }
 
     #[test]
@@ -807,6 +894,9 @@ mod tests {
         assert!(version_gt("v0.1.61", "v0.1.60") && version_gt("v0.2.0", "v0.1.99") && version_gt("v1.0.0", "0.9.9"));
         assert!(!version_gt("v0.1.60", "v0.1.60") && !version_gt("v0.1.59", "v0.1.60"));
         assert!(!version_gt("garbage", "v0.1.60"));
+        assert!(version_gt("v0.3.0-rc.7", "v0.3.0-rc.6") && version_gt("v0.3.0-rc.7", "v0.1.81"));
+        assert!(version_gt("v0.3.0", "v0.3.0-rc.7") && !version_gt("v0.3.0-rc.7", "v0.3.0"));
+        assert!(version_gt("v0.1.61-rc1", "v0.1.60"));
         assert_eq!(normalize_tag("0.1.60").as_deref(), Some("v0.1.60"));
         assert_eq!(normalize_tag(" v0.1.60 ").as_deref(), Some("v0.1.60"));
         for bad in ["", "v", "latest", "v../x", "0.1.60/../../etc", "v0.1.60 ; rm", "0..1"] {
@@ -837,12 +927,12 @@ mod tests {
         let v = info_json(&inp);
         assert_eq!(v["available"], true);
         assert_eq!(v["can_install"], true);
-        assert_eq!(v["latest"]["tag"], "v0.1.60");
-        assert_eq!(v["asset"]["name"], "blvm-0.1.60-linux-x86_64");
+        assert_eq!(v["latest"]["tag"], "v0.1.61-rc1");
+        assert_eq!(v["asset"]["name"], "blvm-0.1.61-rc1-linux-x86_64");
         assert_eq!(v["asset"]["platform"], "linux-x86_64");
         assert_eq!(v["installed"]["tag"], "v0.1.59");
         assert_eq!(v["current"], "v0.1.59");
-        assert_eq!(v["notes_url"], "https://github.com/BTCDecoded/blvm/releases/tag/v0.1.60");
+        assert_eq!(v["notes_url"], "https://github.com/BTCDecoded/blvm/releases/tag/v0.1.61-rc1");
 
         // A custom build never gets the badge.
         inp.custom = true;
