@@ -66,15 +66,15 @@ jobs:
           echo "digest: ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Notify commons-umbrel-store of new image (optional DISPATCH_TOKEN)
+      - name: Notify commons-umbrel-store of new image
         if: startsWith(github.ref, 'refs/tags/v')
         env:
-          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          DISPATCH_TOKEN: ${{ secrets.REPO_ACCESS_TOKEN || secrets.DISPATCH_TOKEN }}
           TAG: ${{ github.ref_name }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           if [ -z "${DISPATCH_TOKEN}" ]; then
-            echo "DISPATCH_TOKEN not configured; commons-umbrel-store scheduled workflow will pick up ${TAG}."
+            echo "No dispatch token configured; commons-umbrel-store scheduled workflow will pick up ${TAG}."
             exit 0
           fi
           VER="${TAG#v}"
