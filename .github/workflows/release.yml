@@ -224,15 +224,15 @@ jobs:
               --generate-notes
           fi
 
-      - name: Notify website of new release (optional DISPATCH_TOKEN)
+      - name: Notify website of new release
         if: startsWith(steps.tag.outputs.tag, 'v')
         env:
-          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          DISPATCH_TOKEN: ${{ secrets.REPO_ACCESS_TOKEN || secrets.DISPATCH_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
           VER: ${{ steps.tag.outputs.version }}
         run: |
           if [ -z "${DISPATCH_TOKEN}" ]; then
-            echo "DISPATCH_TOKEN not configured; website scheduled refresh will pick up ${TAG}."
+            echo "No dispatch token configured; website scheduled refresh will pick up ${TAG}."
             exit 0
           fi
           curl -fsSL -X POST \
