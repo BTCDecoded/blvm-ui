@@ -20,13 +20,23 @@ pub async fn call(rpc_addr: &str, method: &str) -> Result<Value> {
 }
 
 pub async fn call_params(rpc_addr: &str, method: &str, params: Value) -> Result<Value> {
+    call_params_timeout(rpc_addr, method, params, Duration::from_secs(4)).await
+}
+
+/// `loadmodule` can wait for the node IPC socket, which is bound after RPC starts.
+pub async fn call_params_timeout(
+    rpc_addr: &str,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value> {
     let payload = json!({
         "jsonrpc": "2.0",
         "id": "blvm-ui",
         "method": method,
         "params": params
     });
-    let v = post(rpc_addr, &payload).await?;
+    let v = post_timeout(rpc_addr, &payload, timeout).await?;
     result_of(&v).ok_or_else(|| anyhow!("RPC {method}: {}", v.get("error").unwrap_or(&Value::Null)))
 }
 
@@ -67,9 +77,23 @@ pub async fn call_batch_calls(rpc_addr: &str, calls: &[RpcCall]) -> Result<Vec<O
         .collect())
 }
 
+/// The node rejects a batch larger than this.
+const RPC_BATCH_CAP: usize = 10;
+
 /// Like [`call_batch_calls`], but an error answer keeps its error object: `Some(Ok(result))`,
 /// `Some(Err(error))`, or `None` when the node left that call out of its answer.
+///
+/// A full status poll asks for more than ten calls. The node rejects that whole
+/// batch, so `listmodules` never lands and the console reports every module unloaded.
 pub async fn call_batch_results(rpc_addr: &str, calls: &[RpcCall]) -> Result<Vec<Option<std::result::Result<Value, Value>>>> {
+    let mut out = Vec::with_capacity(calls.len());
+    for chunk in calls.chunks(RPC_BATCH_CAP) {
+        out.extend(call_batch_chunk(rpc_addr, chunk).await?);
+    }
+    Ok(out)
+}
+
+async fn call_batch_chunk(rpc_addr: &str, calls: &[RpcCall]) -> Result<Vec<Option<std::result::Result<Value, Value>>>> {
     let payload = Value::Array(
         calls
             .iter()
@@ -123,6 +147,10 @@ async fn connect(rpc_addr: &str) -> Result<TcpStream> {
 }
 
 async fn post(rpc_addr: &str, payload: &Value) -> Result<Value> {
+    post_timeout(rpc_addr, payload, Duration::from_secs(4)).await
+}
+
+async fn post_timeout(rpc_addr: &str, payload: &Value, timeout: Duration) -> Result<Value> {
     let reused = {
         let mut pool = rpc_pool().lock().await;
         pool.remove(rpc_addr)
@@ -131,12 +159,9 @@ async fn post(rpc_addr: &str, payload: &Value) -> Result<Value> {
         Some(s) => s,
         None => connect(rpc_addr).await?,
     };
-    let result = tokio::time::timeout(
-        Duration::from_secs(4),
-        rpc_exchange(&mut stream, rpc_addr, payload),
-    )
-    .await
-    .map_err(|_| anyhow!("RPC {rpc_addr} frozen"))?;
+    let result = tokio::time::timeout(timeout, rpc_exchange(&mut stream, rpc_addr, payload))
+        .await
+        .map_err(|_| anyhow!("RPC {rpc_addr} frozen"))?;
     match result {
         Ok(v) => {
             rpc_pool().lock().await.insert(rpc_addr.to_string(), stream);

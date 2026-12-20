@@ -606,6 +606,20 @@ pub fn stamp_installed_manifest(body: &str, tag: &str, sha256: &str, size: u64) 
                 }
             }
         }
+        // Published nodes treat min_node_version as a version glob. Address
+        // Index ships `0.1.*`, which those nodes reject on 0.3. The field is a
+        // minimum, and `*` is accepted by both the old matcher and the fixed one.
+        if !trimmed.starts_with('#') {
+            if let Some((key, value)) = trimmed.split_once('=') {
+                if key.trim() == "min_node_version" {
+                    let current = value.trim().trim_matches('"');
+                    if current == "0.1.*" || current == "0.1" {
+                        out.push_str("min_node_version = \"*\"\n");
+                        continue;
+                    }
+                }
+            }
+        }
         if in_binary {
             if let Some((key, _)) = trimmed.split_once('=') {
                 match key.trim() {
@@ -976,5 +990,14 @@ mod tests {
         assert!(stamped.contains(&format!("hash = \"{sha}\"")), "{stamped}");
         assert!(stamped.contains("size = 12"), "{stamped}");
         assert!(stamp_installed_manifest("name = \"x\"\n", "v0.1.3", &sha, 1).is_err());
+        let stamped = stamp_installed_manifest(
+            "name = \"blvm-index\"\nversion = \"0.1.0\"\nmin_node_version = \"0.1.*\"\nentry_point = \"blvm-index\"\n",
+            "v0.1.4",
+            &sha,
+            12,
+        )
+        .unwrap();
+        assert!(stamped.contains("min_node_version = \"*\""), "{stamped}");
+        assert!(!stamped.contains("0.1.*"), "{stamped}");
     }
 }

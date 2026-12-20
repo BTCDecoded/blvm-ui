@@ -243,7 +243,12 @@ pub fn node_config_toml_with_extras(
     // (`<root>/networks/<net>/`). The console installs them in `<root>/modules/`.
     // Official module releases are checksum-verified and currently unsigned, so the
     // managed standard node is told to load those unsigned modules.
-    out.push_str("\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\n");
+    // An empty enabled_modules list replaces the node's built-in set
+    // (miniscript, zmq, index). Every module the console installed then
+    // auto-loads, and disabled_modules still wins.
+    out.push_str(
+        "\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\nenabled_modules = []\n",
+    );
     if !extras.modules_disabled.is_empty() {
         let items: Vec<String> = extras
             .modules_disabled
@@ -3304,7 +3309,7 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         let header = "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
                       transport_preference = \"tcponly\"\n";
         let rpc = "\n[rpc_auth]\nrequired = true\nusername = \"commons\"\npassword = \"p4ss\\\"w\\\\rd\"\n";
-        let modules = "\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\n";
+        let modules = "\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\nenabled_modules = []\n";
 
         // Nothing configured: the header, the one key the node insists on, and the console modules folder.
         assert_eq!(node_config_toml(None, None), format!("{header}{modules}"));
@@ -3356,6 +3361,7 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         assert!(t.get("rpc_auth").is_none() && t.get("storage").is_none());
         assert_eq!(t["modules"]["modules_dir"].as_str(), Some("../../modules"));
         assert_eq!(t["modules"]["allow_unsigned_modules"].as_bool(), Some(true));
+        assert_eq!(t["modules"]["enabled_modules"].as_array().map(|a| a.len()), Some(0));
         assert_eq!(t.len(), 2);
 
         // A login only: the password survives its escapes.
