@@ -207,8 +207,8 @@ export type Pruning = {
   node_reports_pruned: boolean | null;
   /** `getpruneinfo.pruning_enabled` of the running node; null while it does not answer. */
   node_enabled?: boolean | null;
-  /** `getpruneinfo.min_blocks_to_keep` of the running node: the number it keeps now (it may differ from the saved
-   *  setting until the next start); null while it does not answer. */
+  /** `getpruneinfo.keep_blocks` of the running node (older nodes: `min_blocks_to_keep`): the number it keeps now
+   *  (it may differ from the saved setting until the next start); null while it does not answer. */
   node_keep_blocks?: number | null;
   /** The saved setting differs from what the running node does (on/off or the number): applies at the next start. */
   pending_restart?: boolean;

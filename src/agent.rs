@@ -257,6 +257,7 @@ pub fn node_config_toml_with_extras(
             .collect();
         out.push_str(&format!("disabled_modules = [{}]\n", items.join(", ")));
     }
+    out.push_str(&module_process_limit_toml());
     out
 }
 
@@ -397,6 +398,16 @@ pub fn overlay_profile_document(
         }
         table.insert("storage".into(), toml::Value::Table(storage));
     }
+    if table.get("module_resource_limits").is_none() {
+        if let Some(n) = inherited_nproc_limit() {
+            let mut limits = toml::Table::new();
+            limits.insert(
+                "default_max_child_processes".into(),
+                toml::Value::Integer(n as i64),
+            );
+            table.insert("module_resource_limits".into(), toml::Value::Table(limits));
+        }
+    }
     let body = toml::to_string(&table).map_err(|e| format!("cannot write profile document: {e}"))?;
     Ok(format!(
         "# Written by Commons Node before every start of the node. Changes here are overwritten.\n{body}"
@@ -404,26 +415,56 @@ pub fn overlay_profile_document(
 }
 
 /// The node's `[storage.pruning]` block for "keep the newest `n` blocks". Every key is written: the node's
-/// parsed defaults differ from the ones in its code. An omitted `mode` becomes Aggressive, which replays the
-/// chain from the first block every 144 blocks, and `auto_prune` and `incremental_prune_during_ibd` default to
-/// false, so the node would store every block while it syncs. `mode` is an internally tagged table
-/// (`type = "normal"`), written as its own sub-table, as upstream's mainnet example does.
+/// parsed defaults differ from the ones in its code. An omitted `mode` becomes Aggressive, and `auto_prune`
+/// and `incremental_prune_during_ibd` default to false, so the node would store every block while it syncs.
+/// `mode` is the lowercase name `normal`. The current node rejects the older keys (`auto_prune_interval`,
+/// `min_blocks_to_keep`, and a `mode` table).
 pub fn pruning_toml(n: u64) -> String {
     format!(
         "\n[storage.pruning]\n\
+         mode = \"normal\"\n\
+         keep_blocks = {n}\n\
          auto_prune = true\n\
-         auto_prune_interval = 144\n\
-         min_blocks_to_keep = {n}\n\
-         incremental_prune_during_ibd = true\n\
-         prune_window_size = {n}\n\
-         min_blocks_for_incremental_prune = 288\n\
-         prune_on_startup = false\n\
-         \n\
-         [storage.pruning.mode]\n\
-         type = \"normal\"\n\
-         keep_from_height = 0\n\
-         min_recent_blocks = {n}\n"
+         incremental_prune_during_ibd = true\n"
     )
+}
+
+/// Linux `RLIMIT_NPROC` of this process. The current release-candidate node copies
+/// `default_max_child_processes` onto each module with `prlimit(RLIMIT_NPROC)`. That
+/// limit counts every process and thread of the user, so the node's default of 10
+/// makes Tokio panic (`OS can't spawn worker thread`) and the module exits 101.
+/// Writing the inherited ceiling leaves the module with the same limit the console
+/// already runs under. Later nodes ignore the rlimit and keep the resource monitor.
+fn inherited_nproc_limit() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let rc = unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut lim) };
+        if rc != 0 {
+            return None;
+        }
+        if lim.rlim_cur == libc::RLIM_INFINITY {
+            if lim.rlim_max == libc::RLIM_INFINITY {
+                return Some(1_000_000);
+            }
+            return Some(lim.rlim_max);
+        }
+        Some(lim.rlim_cur)
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+fn module_process_limit_toml() -> String {
+    match inherited_nproc_limit() {
+        Some(n) => format!("\n[module_resource_limits]\ndefault_max_child_processes = {n}\n"),
+        None => String::new(),
+    }
 }
 
 /// Write `<net_dir>/blvm.toml` (mode 0600, replaced atomically).
@@ -3294,13 +3335,18 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
     }
 
     /// The `[storage.pruning]` block the node must be given for "keep the newest N blocks": every key explicit
-    /// (the node's parsed defaults are unsafe), `mode` as a sub-table of `type = "normal"`.
+    /// (the node's parsed defaults are unsafe), `mode = "normal"`.
     fn pruning_block(n: u64) -> String {
         format!(
-            "\n[storage.pruning]\nauto_prune = true\nauto_prune_interval = 144\nmin_blocks_to_keep = {n}\n\
-             incremental_prune_during_ibd = true\nprune_window_size = {n}\nmin_blocks_for_incremental_prune = 288\n\
-             prune_on_startup = false\n\n[storage.pruning.mode]\ntype = \"normal\"\nkeep_from_height = 0\n\
-             min_recent_blocks = {n}\n"
+            "\n[storage.pruning]\nmode = \"normal\"\nkeep_blocks = {n}\nauto_prune = true\n\
+             incremental_prune_during_ibd = true\n"
+        )
+    }
+
+    fn modules_block() -> String {
+        format!(
+            "\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\nenabled_modules = []\n{}",
+            module_process_limit_toml()
         )
     }
 
@@ -3309,44 +3355,34 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         let header = "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
                       transport_preference = \"tcponly\"\n";
         let rpc = "\n[rpc_auth]\nrequired = true\nusername = \"commons\"\npassword = \"p4ss\\\"w\\\\rd\"\n";
-        let modules = "\n[modules]\nmodules_dir = \"../../modules\"\nallow_unsigned_modules = true\nenabled_modules = []\n";
+        let modules = modules_block();
 
         // Nothing configured: the header, the one key the node insists on, and the console modules folder.
         assert_eq!(node_config_toml(None, None), format!("{header}{modules}"));
         // A login only.
         assert_eq!(node_config_toml(Some(&login()), None), format!("{header}{rpc}{modules}"));
-        // Pruning only: every key is there and N is substituted in all three places.
+        // Pruning only: every key is there and N is the keep window.
         let p = node_config_toml(None, Some(5000));
         assert_eq!(p, format!("{header}{}{modules}", pruning_block(5000)));
         assert!(!p.contains("rpc_auth"));
         for key in [
+            "mode = \"normal\"",
+            "keep_blocks = 5000",
             "auto_prune = true",
-            "auto_prune_interval = 144",
-            "min_blocks_to_keep = 5000",
             "incremental_prune_during_ibd = true",
-            "prune_window_size = 5000",
-            "min_blocks_for_incremental_prune = 288",
-            "prune_on_startup = false",
-            "[storage.pruning.mode]",
-            "type = \"normal\"",
-            "keep_from_height = 0",
-            "min_recent_blocks = 5000",
         ] {
             assert!(p.lines().any(|l| l == key), "missing `{key}` in\n{p}");
         }
-        assert_eq!(p.matches("5000").count(), 3, "N appears in min_blocks_to_keep, prune_window_size and min_recent_blocks");
+        assert_eq!(p.matches("5000").count(), 1, "N appears in keep_blocks");
+        assert!(!p.contains("auto_prune_interval"), "{p}");
+        assert!(!p.contains("min_blocks_to_keep"), "{p}");
+        assert!(!p.contains("[storage.pruning.mode]"), "{p}");
         // Both: login first, then pruning; top-level keys stay above every table.
         let both = node_config_toml(Some(&login()), Some(288));
         assert_eq!(both, format!("{header}{rpc}{}{modules}", pruning_block(288)));
         assert!(both.find("transport_preference").unwrap() < both.find("[rpc_auth]").unwrap());
         assert!(both.find("[rpc_auth]").unwrap() < both.find("[storage.pruning]").unwrap());
-        assert!(both.find("[storage.pruning]\n").unwrap() < both.find("[storage.pruning.mode]").unwrap());
-        // `mode` is its own sub-table, with the `type` tag the node's internally tagged enum reads (parsed with a
-        // real TOML parser in `the_generated_config_parses_to_the_tables_the_node_reads`).
-        assert!(both.contains("\n[storage.pruning.mode]\ntype = \"normal\"\n"), "{both}");
-        // The mode table is the last table, so no pruning key can fall under it by accident.
-        assert!(both.rfind("[storage.pruning]").unwrap() < both.rfind("[storage.pruning.mode]").unwrap());
-        assert!(!both["[storage.pruning.mode]".len() + both.rfind("[storage.pruning.mode]").unwrap()..].contains("auto_prune"));
+        assert!(both.find("[storage.pruning]").unwrap() < both.find("[modules]").unwrap());
     }
 
     /// The text is parsed with a real TOML parser, so a typo that the exact-text test above would repeat (a key
@@ -3362,7 +3398,14 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         assert_eq!(t["modules"]["modules_dir"].as_str(), Some("../../modules"));
         assert_eq!(t["modules"]["allow_unsigned_modules"].as_bool(), Some(true));
         assert_eq!(t["modules"]["enabled_modules"].as_array().map(|a| a.len()), Some(0));
-        assert_eq!(t.len(), 2);
+        let expect_tables = if inherited_nproc_limit().is_some() { 3 } else { 2 };
+        assert_eq!(t.len(), expect_tables);
+        if let Some(n) = inherited_nproc_limit() {
+            assert_eq!(
+                t["module_resource_limits"]["default_max_child_processes"].as_integer(),
+                Some(n as i64)
+            );
+        }
 
         // A login only: the password survives its escapes.
         let t = parse(&node_config_toml(Some(&login()), None));
@@ -3372,34 +3415,26 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         assert_eq!(auth["password"].as_str(), Some("p4ss\"w\\rd"));
         assert!(t.get("storage").is_none());
 
-        // Pruning only: `storage.pruning` with every key at its type, `mode` a table tagged `normal`.
+        // Pruning only: `storage.pruning` with every key at its type, `mode` the name `normal`.
         for n in [288u64, 5000, 100_000_000] {
             let t = parse(&node_config_toml(None, Some(n)));
             assert!(t.get("rpc_auth").is_none(), "no login, no [rpc_auth]");
             let p = t["storage"]["pruning"].as_table().unwrap();
+            assert_eq!(p["mode"].as_str(), Some("normal"));
+            assert_eq!(p["keep_blocks"].as_integer(), Some(n as i64));
             assert_eq!(p["auto_prune"].as_bool(), Some(true));
-            assert_eq!(p["auto_prune_interval"].as_integer(), Some(144));
-            assert_eq!(p["min_blocks_to_keep"].as_integer(), Some(n as i64));
             assert_eq!(p["incremental_prune_during_ibd"].as_bool(), Some(true));
-            assert_eq!(p["prune_window_size"].as_integer(), Some(n as i64));
-            assert_eq!(p["min_blocks_for_incremental_prune"].as_integer(), Some(288));
-            assert_eq!(p["prune_on_startup"].as_bool(), Some(false));
-            let mode = p["mode"].as_table().expect("mode is a table");
-            assert_eq!(mode["type"].as_str(), Some("normal"));
-            assert_eq!(mode["keep_from_height"].as_integer(), Some(0));
-            assert_eq!(mode["min_recent_blocks"].as_integer(), Some(n as i64));
-            assert_eq!(mode.len(), 3, "nothing else under mode: {mode:?}");
             // Nothing under `storage` but pruning; no key of the block fell out of it.
             assert_eq!(t["storage"].as_table().unwrap().len(), 1);
-            assert_eq!(p.len(), 8, "seven keys and the mode table: {p:?}");
+            assert_eq!(p.len(), 4, "mode, keep_blocks, auto_prune, incremental: {p:?}");
         }
 
         // Both: the login and the same pruning structure, and the top-level key is still top level.
         let t = parse(&node_config_toml(Some(&login()), Some(288)));
         assert_eq!(t["transport_preference"].as_str(), Some("tcponly"));
         assert_eq!(t["rpc_auth"]["username"].as_str(), Some("commons"));
-        assert_eq!(t["storage"]["pruning"]["mode"]["type"].as_str(), Some("normal"));
-        assert_eq!(t["storage"]["pruning"]["min_blocks_to_keep"].as_integer(), Some(288));
+        assert_eq!(t["storage"]["pruning"]["mode"].as_str(), Some("normal"));
+        assert_eq!(t["storage"]["pruning"]["keep_blocks"].as_integer(), Some(288));
 
         // Privacy, P2P, and disabled modules serialize cleanly as valid TOML.
         let extras = NodeConfigExtras {
@@ -3434,7 +3469,8 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         assert_eq!(t["modules"]["enabled"].as_bool(), Some(false));
         assert_eq!(t["rpc_auth"]["username"].as_str(), Some("commons"));
         assert_eq!(t["storage"]["auto_migrate_core"].as_bool(), Some(false));
-        assert_eq!(t["storage"]["pruning"]["min_blocks_to_keep"].as_integer(), Some(288));
+        assert_eq!(t["storage"]["pruning"]["keep_blocks"].as_integer(), Some(288));
+        assert_eq!(t["storage"]["pruning"]["mode"].as_str(), Some("normal"));
         assert!(profile_listen_loopback(shipped));
         assert!(profile_forbids_proxy(shipped));
         assert!(!profile_rpc_loopback(shipped), "this fixture has no rpc_addr");

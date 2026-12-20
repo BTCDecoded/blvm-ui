@@ -139,8 +139,9 @@ pub struct PruningView {
     pub node_reports_pruned: Option<bool>,
     /// `getpruneinfo.pruning_enabled` of the running node (`None` while it does not answer).
     pub node_enabled: Option<bool>,
-    /// `getpruneinfo.min_blocks_to_keep` of the running node: the number of newest blocks it keeps now, which is
-    /// what it was started with and may differ from the saved setting (`None` while it does not answer).
+    /// `getpruneinfo.keep_blocks` of the running node, or `min_blocks_to_keep` on an older node: the number of
+    /// newest blocks it keeps now, which is what it was started with and may differ from the saved setting
+    /// (`None` while it does not answer).
     pub node_keep_blocks: Option<u64>,
     /// The saved setting differs from what the running node reports (pruning on/off or the number): applies at
     /// the next start. `false` while the node does not answer.
@@ -990,7 +991,9 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
     }
     let (node_enabled, node_keep) = if full {
         let enabled = prune_info.as_ref().and_then(|v| v.get("pruning_enabled")).and_then(|v| v.as_bool()).or(node_pruned);
-        let keep = prune_info.as_ref().and_then(|v| json_u64_field(v, "min_blocks_to_keep")).filter(|_| enabled == Some(true));
+        let keep = prune_info.as_ref().and_then(|v| {
+            json_u64_field(v, "keep_blocks").or_else(|| json_u64_field(v, "min_blocks_to_keep"))
+        }).filter(|_| enabled == Some(true));
         (enabled, keep)
     } else {
         // A cheap tick: keep the last figures for as long as the node still says what it said.
@@ -2869,7 +2872,7 @@ mod tests {
     }
 
     fn prune_info(enabled: bool, keep: u64) -> serde_json::Value {
-        serde_json::json!({"pruning_enabled": enabled, "mode": "normal", "auto_prune": enabled, "min_blocks_to_keep": keep})
+        serde_json::json!({"pruning_enabled": enabled, "mode": "normal", "auto_prune": enabled, "keep_blocks": keep})
     }
 
     #[tokio::test]
