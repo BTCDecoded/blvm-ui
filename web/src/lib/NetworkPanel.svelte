@@ -226,7 +226,7 @@
                   </td>
                   <td class="col-agent max-w-[14rem] truncate text-muted" title={p.subver}>{p.subver || "—"}</td>
                   <td>
-                    <div class="flex justify-end gap-2">
+                    <div class="row-actions">
                       <button type="button" class="ui-btn-ghost" onclick={() => peerAct("disconnect", p.addr)}>Disconnect</button>
                       <button type="button" class="ui-btn-ghost is-danger" onclick={() => peerAct("block", p.addr)}>Block</button>
                     </div>
@@ -245,7 +245,7 @@
         <h2 class="ui-title"><Icon name="shield" class="h-5 w-5 text-muted" /> Blocked Peers</h2>
         <span class="text-[1.1375rem] font-medium">{s.banned?.length ?? 0}</span>
       </div>
-      <div class="ui-table-wrap">
+      <div class="ui-table-wrap ban-wrap">
         <table class="ui-table">
           <thead>
             <tr><th>Address</th><th>Until</th><th class="text-right">Actions</th></tr>
@@ -259,7 +259,7 @@
                   <td class="font-mono text-[0.85rem]">{b.address}</td>
                   <td class="text-muted">{fmtBanUntil(b.banned_until)}</td>
                   <td>
-                    <div class="flex justify-end">
+                    <div class="row-actions">
                       <button type="button" class="ui-btn-ghost" onclick={() => peerAct("unban", b.address)}>Unban</button>
                     </div>
                   </td>
@@ -279,9 +279,16 @@
     flex: 1 1 auto;
     min-height: 0;
   }
-  /* Narrow cards: the agent moves under the address so the actions always fit. */
-  .peers-wrap {
+  /* Narrow cards: the agent moves under the address. On a phone the remaining columns still
+     do not fit, so the row stacks and Disconnect / Block stay on the card. */
+  .peers-wrap,
+  .ban-wrap {
     container-type: inline-size;
+  }
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
   }
   .agent-inline {
     display: none;
@@ -300,6 +307,29 @@
       font-family: var(--font-sans);
       font-size: 0.8rem;
       color: var(--color-muted);
+    }
+  }
+  @container (max-width: 32rem) {
+    .ui-table thead {
+      display: none;
+    }
+    .ui-table tr {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.35rem;
+      padding: 0.85rem 1rem;
+      border-top: 1px solid var(--color-line);
+    }
+    .ui-table td {
+      display: block;
+      width: 100%;
+      border: 0;
+      padding: 0;
+      overflow-wrap: anywhere;
+    }
+    .row-actions {
+      justify-content: flex-start;
     }
   }
   .net-top,
