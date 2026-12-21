@@ -18,7 +18,7 @@ export type NetworkInfo = {
   sync: string;
   rpcPort: number;
   p2pPort: number;
-  /** Expected disk use in bytes; null where no figure is published (the card then says the size varies). */
+  /** Expected disk use in bytes; null where no figure is published (the card then says the amount is unknown). */
   diskBytes: number | null;
   /** How `diskBytes` relates to the real figure. */
   diskKind: "about" | "over" | "under" | "unmeasured";
@@ -142,7 +142,8 @@ export function fmtBytes(n: number | null | undefined): string {
   return "0 B";
 }
 
-/** Expected disk use in words: "about 800 GB", "over 100 GB", "under 1 GB", else "varies, check free space". */
+/** Expected disk use in words. A noun phrase, so "Mainnet needs about 800 GB" and "Disk needed" both read.
+ *  Unmeasured networks have no published figure: "an unknown amount of disk", not a clause. */
 export function diskWords(n: NetworkInfo): string {
   const b = fmtBytes(n.diskBytes);
   switch (n.diskKind) {
@@ -153,6 +154,6 @@ export function diskWords(n: NetworkInfo): string {
     case "under":
       return `under ${b}`;
     default:
-      return "size varies, check free space";
+      return "an unknown amount of disk";
   }
 }

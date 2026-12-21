@@ -69,6 +69,7 @@
     justify-content: center;
     min-width: 0;
     margin-bottom: 0.75rem;
+    container-type: inline-size;
   }
   .switch {
     position: relative;
@@ -115,6 +116,18 @@
     color: var(--color-cream);
     border-color: rgb(247 147 26 / 0.35);
     background: linear-gradient(180deg, rgb(247 147 26 / 0.2), rgb(247 147 26 / 0.09));
+  }
+  /* A phone column is narrower than five labels. Wrap onto another line so Modules and Console
+     stay on screen. The scrollbar stays hidden, and a hidden scrollbar with no wrap hid them. */
+  @container (max-width: 30rem) {
+    .switch {
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .opt {
+      flex: 0 1 auto;
+      padding: 0.55rem 0.8rem;
+    }
   }
   @media (max-width: 767px) {
     .opt {
