@@ -109,14 +109,14 @@ jobs:
         run: |
           cargo test --locked --lib
           cargo build --release --locked --target x86_64-pc-windows-msvc --bin blvm-ui-next
-          $vCli = .\target\x86_64-pc-windows-msvc\release\blvm-ui-next.exe --version
+          $vCli = (& .\target\x86_64-pc-windows-msvc\release\blvm-ui-next.exe --version | Out-String).Trim()
           Write-Host "CLI: $vCli"
-          if ($vCli -notmatch 'blvm-ui-next') { throw "unexpected CLI --version: $vCli" }
+          if ([string]::IsNullOrWhiteSpace($vCli) -or $vCli -notmatch 'blvm-ui-next') { throw "unexpected CLI --version: '$vCli'" }
 
           cargo build --release --locked --target x86_64-pc-windows-msvc --features desktop --bin commons-node
-          $vApp = .\target\x86_64-pc-windows-msvc\release\commons-node.exe --version
+          $vApp = (& .\target\x86_64-pc-windows-msvc\release\commons-node.exe --version | Out-String).Trim()
           Write-Host "Desktop: $vApp"
-          if ($vApp -notmatch 'commons-node') { throw "unexpected Desktop --version: $vApp" }
+          if ([string]::IsNullOrWhiteSpace($vApp) -or $vApp -notmatch 'commons-node') { throw "unexpected Desktop --version: '$vApp'" }
 
       - name: Build NSIS Windows installer
         shell: pwsh

@@ -65,14 +65,14 @@ jobs:
         run: |
           cargo test --locked --lib
           cargo build --locked --bin blvm-ui-next
-          $vCli = .\target\debug\blvm-ui-next.exe --version
+          $vCli = (& .\target\debug\blvm-ui-next.exe --version | Out-String).Trim()
           Write-Host "CLI: $vCli"
-          if ($vCli -notmatch 'blvm-ui-next') { throw "unexpected CLI --version: $vCli" }
+          if ([string]::IsNullOrWhiteSpace($vCli) -or $vCli -notmatch 'blvm-ui-next') { throw "unexpected CLI --version: '$vCli'" }
 
           cargo build --locked --features desktop --bin commons-node
-          $vApp = .\target\debug\commons-node.exe --version
+          $vApp = (& .\target\debug\commons-node.exe --version | Out-String).Trim()
           Write-Host "Desktop: $vApp"
-          if ($vApp -notmatch 'commons-node') { throw "unexpected Desktop --version: $vApp" }
+          if ([string]::IsNullOrWhiteSpace($vApp) -or $vApp -notmatch 'commons-node') { throw "unexpected Desktop --version: '$vApp'" }
 
       - name: Smoke-test NSIS Windows installer build
         shell: pwsh

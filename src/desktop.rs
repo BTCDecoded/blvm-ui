@@ -69,7 +69,10 @@ mod win_app {
         let args: Vec<String> = std::env::args().skip(1).collect();
         match args.first().map(String::as_str) {
             Some("--version" | "-V" | "version") => {
-                println!("commons-node {} (blvm-ui-next)", env!("CARGO_PKG_VERSION"));
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "commons-node {} (blvm-ui-next)", env!("CARGO_PKG_VERSION"));
+                let _ = out.flush();
                 return Ok(());
             }
             _ => {}
