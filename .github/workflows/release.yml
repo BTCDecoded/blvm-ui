@@ -288,7 +288,8 @@ jobs:
           grep -q 'geo/dbip-country-lite\.mmdb$' <<< "${tar_list}"
           for arch in x86_64 aarch64; do
             pkg="dist-release/blvm-ui-${VER}-${arch}.pkg.tar.gz"
-            tar -tzf "$pkg" | grep -qx '.PKGINFO'
+            pkg_list="$(tar -tzf "$pkg")"
+            grep -qx '.PKGINFO' <<< "${pkg_list}"
           done
           deb_list="$(dpkg-deb -c "dist-release/blvm-ui_${VER}_amd64.deb")"
           grep -q '/usr/share/blvm-ui/geo/dbip-country-lite\.mmdb$' <<< "${deb_list}"
