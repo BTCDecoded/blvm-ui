@@ -395,6 +395,16 @@ pub fn resolve(file: &ConsoleSettings, env: &EnvOverrides, exe_dir: Option<&Path
 }
 
 pub fn resolve_in(file: &ConsoleSettings, env: &EnvOverrides, exe_dir: Option<&Path>, facts: StateDirFacts) -> Effective {
+    resolve_in_with_default(file, env, exe_dir, facts, Mode::Standalone)
+}
+
+pub fn resolve_in_with_default(
+    file: &ConsoleSettings,
+    env: &EnvOverrides,
+    exe_dir: Option<&Path>,
+    facts: StateDirFacts,
+    default_mode: Mode,
+) -> Effective {
     let bundle = exe_dir.and_then(detect_bundle);
     let env_mode = env.mode.as_deref().and_then(Mode::parse);
     let file_mode = file.mode.as_deref().and_then(Mode::parse);
@@ -405,7 +415,7 @@ pub fn resolve_in(file: &ConsoleSettings, env: &EnvOverrides, exe_dir: Option<&P
     } else if bundle.is_some() {
         (Mode::Managed, "bundle")
     } else {
-        (Mode::Standalone, "default")
+        (default_mode, "default")
     };
 
     let (data_root, data_root_source) = if let Some(r) = &env.data_root {
@@ -723,6 +733,38 @@ mod console_tests {
         assert!(old.prune_by_network.is_empty());
         assert!(old.setup_done);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn desktop_default_mode_starts_managed_without_locking_env() {
+        let eff = resolve_in_with_default(
+            &ConsoleSettings::default(),
+            &EnvOverrides::default(),
+            None,
+            StateDirFacts::default(),
+            Mode::Managed,
+        );
+        assert_eq!(eff.mode, Mode::Managed);
+        assert_eq!(eff.mode_source, "default");
+        assert!(!eff.setup_done, "fresh desktop install opens the setup wizard");
+        assert!(eff.env_locked.is_empty(), "user can still pick Standalone during setup");
+
+        // Once the user chooses Standalone and saves console.json, the file wins over default_mode.
+        let saved = ConsoleSettings {
+            mode: Some("standalone".into()),
+            setup_done: true,
+            ..Default::default()
+        };
+        let eff2 = resolve_in_with_default(
+            &saved,
+            &EnvOverrides::default(),
+            None,
+            StateDirFacts { console_json: true, feeds_json: false },
+            Mode::Managed,
+        );
+        assert_eq!(eff2.mode, Mode::Standalone);
+        assert_eq!(eff2.mode_source, "file");
+        assert!(eff2.setup_done);
     }
 
     #[test]

@@ -11,9 +11,19 @@ publish = false
 name = "blvm-ui-next"
 path = "src/main.rs"
 
+[[bin]]
+name = "commons-node"
+path = "src/desktop.rs"
+required-features = ["desktop"]
+
 [lib]
 name = "blvm_ui_next"
 path = "src/lib.rs"
+
+[features]
+default = []
+# Native Windows WebView2 desktop container (`commons-node.exe`).
+desktop = ["dep:tao", "dep:wry", "dep:tray-icon", "dep:windows-sys"]
 
 [dependencies]
 tokio = { version = "1.48", features = ["full"] }
@@ -36,6 +46,20 @@ toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
+tray-icon = { version = "0.28", optional = true }
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1.48", features = ["macros", "rt"] }

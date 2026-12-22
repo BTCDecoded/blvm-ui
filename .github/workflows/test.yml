@@ -60,9 +60,36 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: cargo test and build
+      - name: cargo test and build (headless + desktop container)
         shell: pwsh
         run: |
           cargo test --locked --lib
           cargo build --locked --bin blvm-ui-next
-          .\target\debug\blvm-ui-next.exe --version
+          $vCli = .\target\debug\blvm-ui-next.exe --version
+          Write-Host "CLI: $vCli"
+          if ($vCli -notmatch 'blvm-ui-next') { throw "unexpected CLI --version: $vCli" }
+
+          cargo build --locked --features desktop --bin commons-node
+          $vApp = .\target\debug\commons-node.exe --version
+          Write-Host "Desktop: $vApp"
+          if ($vApp -notmatch 'commons-node') { throw "unexpected Desktop --version: $vApp" }
+
+      - name: Smoke-test NSIS Windows installer build
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install -y nsis --no-progress
+          }
+          $stage = Join-Path $PWD "target\nsis-smoke-stage"
+          New-Item -ItemType Directory -Force -Path "$stage\web", "$stage\geo" | Out-Null
+          Copy-Item "target\debug\commons-node.exe" "$stage\commons-node.exe"
+          Copy-Item "target\debug\blvm-ui-next.exe" "$stage\blvm-ui-next.exe"
+          Set-Content -Path "$stage\web\index.html" -Value "<!doctype html><title>Commons Node</title>"
+          Copy-Item "geo\zone.tab" "$stage\geo\zone.tab"
+          Copy-Item "LICENSE" "$stage\LICENSE"
+          Copy-Item "README.md" "$stage\README.md"
+          $outExe = Join-Path $PWD "target\CommonsNode-test-windows-x86_64-setup.exe"
+          makensis /V3 "/DAPP_VERSION=0.0.0-test" "/DSTAGE_DIR=$stage" "/DOUT_FILE=$outExe" "/DREPO_ROOT=$PWD" "deploy\windows\installer.nsi"
+          if (-not (Test-Path $outExe)) { throw "NSIS did not produce $outExe" }
+          Get-Item $outExe | Select-Object Name, Length

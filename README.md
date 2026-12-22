@@ -278,10 +278,11 @@ The desktop console is the same program, run on your own computer, in standalone
   below). There is no official macOS node binary to download yet, so run your own node and point the console at it. (If
   you built a node yourself you can still use managed mode with `BLVM_UI_NODE_BIN=/path/to/blvm`; the installer and
   updates stay off.)
-* **Windows (x86_64): standalone or managed.** Download `blvm-ui-vX.Y.Z-windows-x86_64.zip` (or
-  `blvm-ui-next-X.Y.Z-windows-x86_64.exe`) from
-  [GitHub Releases](https://github.com/BTCDecoded/blvm-ui/releases) and verify it against `checksums.sha256`. The
-  console can watch a node over JSON-RPC, or download and run the official Windows `blvm.exe` in managed mode.
+* **Windows (x86_64): desktop app, standalone or managed.** Download and run `CommonsNode-X.Y.Z-windows-x86_64-setup.exe`
+  from [GitHub Releases](https://github.com/BTCDecoded/blvm-ui/releases) (and verify it against `checksums.sha256`). It
+  installs **Commons Node** (`commons-node.exe`), a lightweight native WebView2 desktop app with a system tray icon (no
+  Electron), plus the headless `blvm-ui-next.exe` CLI. Closing the window hides to the tray so a syncing node keeps
+  running. Portable `blvm-ui-vX.Y.Z-windows-x86_64.zip` archives are also published.
 
 To run it in managed mode with your own data folder:
 

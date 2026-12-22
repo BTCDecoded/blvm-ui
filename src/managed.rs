@@ -97,6 +97,9 @@ pub struct Console {
     /// Networks whose chain data is being deleted right now (the delete runs without the console's lock, so
     /// everything that could start a node or change the settings checks this).
     pub wiping: std::collections::BTreeSet<&'static str>,
+    /// Fallback mode when neither environment, `console.json`, nor a bundle marker chooses one.
+    /// Headless CLI defaults to `Standalone`; the desktop app defaults to `Managed` so first run opens Setup.
+    pub default_mode: Mode,
 }
 
 impl Console {
@@ -130,11 +133,21 @@ impl Console {
             disk: Arc::new(Mutex::new(DiskCache::default())),
             last_pid: None,
             wiping: Default::default(),
+            default_mode: Mode::Standalone,
         }
     }
 
     /// Read `console.json`, apply the environment and the bundle marker.
     pub fn load(state_dir: Option<PathBuf>, env: EnvOverrides, exe_dir: Option<PathBuf>) -> Self {
+        Self::load_with_default_mode(state_dir, env, exe_dir, Mode::Standalone)
+    }
+
+    pub fn load_with_default_mode(
+        state_dir: Option<PathBuf>,
+        env: EnvOverrides,
+        exe_dir: Option<PathBuf>,
+        default_mode: Mode,
+    ) -> Self {
         let (settings, file_unreadable) = match state_dir.as_deref() {
             Some(dir) => match settings::read_console(dir) {
                 settings::ConsoleFile::Parsed(s) => (s, false),
@@ -144,7 +157,7 @@ impl Console {
             None => (ConsoleSettings::default(), false),
         };
         let facts = settings::state_dir_facts(state_dir.as_deref());
-        let eff = settings::resolve_in(&settings, &env, exe_dir.as_deref(), facts);
+        let eff = settings::resolve_in_with_default(&settings, &env, exe_dir.as_deref(), facts, default_mode);
         let mut c = Self {
             settings,
             env,
@@ -169,6 +182,7 @@ impl Console {
             disk: Arc::new(Mutex::new(DiskCache::default())),
             last_pid: None,
             wiping: Default::default(),
+            default_mode,
         };
         c.releases.set_dir(c.state_dir.clone());
         c.reresolve();
@@ -176,10 +190,14 @@ impl Console {
     }
 
     pub fn from_process() -> Self {
+        Self::from_process_with_default_mode(Mode::Standalone)
+    }
+
+    pub fn from_process_with_default_mode(default_mode: Mode) -> Self {
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
         let env = EnvOverrides::from_process();
         let dir = crate::persist::choose_state_dir(&env);
-        let mut c = Self::load(dir, env, exe_dir);
+        let mut c = Self::load_with_default_mode(dir, env, exe_dir, default_mode);
         c.auto_check = c.is_managed() && c.updates_channel() == "self";
         c.publish_rpc_login = true;
         c.publish_login();
@@ -362,7 +380,13 @@ impl Console {
 
     /// Recompute the effective settings and bring the agent in line (create, update or drop it).
     pub fn reresolve(&mut self) {
-        self.eff = settings::resolve_in(&self.settings, &self.env, self.exe_dir.as_deref(), self.facts);
+        self.eff = settings::resolve_in_with_default(
+            &self.settings,
+            &self.env,
+            self.exe_dir.as_deref(),
+            self.facts,
+            self.default_mode,
+        );
         self.ensure_rpc_login();
         self.publish_login();
         if self.eff.mode == Mode::Managed {
