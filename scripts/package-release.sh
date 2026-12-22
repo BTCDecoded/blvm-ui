@@ -34,6 +34,15 @@ if [ -z "${BIN_WINDOWS_X86_64}" ]; then
     BIN_WINDOWS_X86_64="${REPO_ROOT}/target/x86_64-pc-windows-gnu/release/blvm-ui-next.exe"
   fi
 fi
+BIN_WINDOWS_DESKTOP_X86_64="${BIN_WINDOWS_DESKTOP_X86_64:-}"
+if [ -z "${BIN_WINDOWS_DESKTOP_X86_64}" ]; then
+  if [ -f "${REPO_ROOT}/target/x86_64-pc-windows-msvc/release/commons-node.exe" ]; then
+    BIN_WINDOWS_DESKTOP_X86_64="${REPO_ROOT}/target/x86_64-pc-windows-msvc/release/commons-node.exe"
+  elif [ -f "${REPO_ROOT}/target/x86_64-pc-windows-gnu/release/commons-node.exe" ]; then
+    BIN_WINDOWS_DESKTOP_X86_64="${REPO_ROOT}/target/x86_64-pc-windows-gnu/release/commons-node.exe"
+  fi
+fi
+INSTALLER_WINDOWS_X86_64="${INSTALLER_WINDOWS_X86_64:-}"
 
 SOURCE_COMMIT="${SOURCE_COMMIT:-$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo unknown)}"
 RUN_URL="${RUN_URL:-}"
@@ -113,6 +122,16 @@ chmod 755 "${OUT_DIR}/blvm-ui-next-${VERSION}-linux-aarch64"
 cp -f "${BIN_WINDOWS_X86_64}" "${OUT_DIR}/blvm-ui-next-${VERSION}-windows-x86_64.exe"
 chmod 644 "${OUT_DIR}/blvm-ui-next-${VERSION}-windows-x86_64.exe"
 
+if [ -n "${BIN_WINDOWS_DESKTOP_X86_64}" ] && [ -f "${BIN_WINDOWS_DESKTOP_X86_64}" ]; then
+  cp -f "${BIN_WINDOWS_DESKTOP_X86_64}" "${OUT_DIR}/commons-node-${VERSION}-windows-x86_64.exe"
+  chmod 644 "${OUT_DIR}/commons-node-${VERSION}-windows-x86_64.exe"
+fi
+
+if [ -n "${INSTALLER_WINDOWS_X86_64}" ] && [ -f "${INSTALLER_WINDOWS_X86_64}" ]; then
+  cp -f "${INSTALLER_WINDOWS_X86_64}" "${OUT_DIR}/CommonsNode-${VERSION}-windows-x86_64-setup.exe"
+  chmod 644 "${OUT_DIR}/CommonsNode-${VERSION}-windows-x86_64-setup.exe"
+fi
+
 # 2. Self-contained archives (binary + web/ + geo/zone.tab + LICENSE + README.md + SHA256SUMS)
 stage_bundle() {
   local platform="$1"
@@ -123,6 +142,9 @@ stage_bundle() {
   cp -f "${bin_src}" "${dir}/${bin_name}"
   if [[ "${bin_name}" != *.exe ]]; then
     chmod 755 "${dir}/${bin_name}"
+  fi
+  if [[ "${platform}" == windows-* ]] && [ -n "${BIN_WINDOWS_DESKTOP_X86_64}" ] && [ -f "${BIN_WINDOWS_DESKTOP_X86_64}" ]; then
+    cp -f "${BIN_WINDOWS_DESKTOP_X86_64}" "${dir}/commons-node.exe"
   fi
   cp -a "${WEB_DIST}/." "${dir}/web/"
   cp -f "${REPO_ROOT}/geo/zone.tab" "${dir}/geo/zone.tab"
@@ -135,7 +157,11 @@ stage_bundle() {
   local sum_file="${OUT_DIR}/SHA256SUMS-blvm-ui-${platform}"
   (
     cd "${dir}"
-    sha256sum "${bin_name}" > "${sum_file}"
+    if [[ "${platform}" == windows-* ]] && [ -f "commons-node.exe" ]; then
+      sha256sum "${bin_name}" "commons-node.exe" > "${sum_file}"
+    else
+      sha256sum "${bin_name}" > "${sum_file}"
+    fi
   )
   cp -f "${sum_file}" "${dir}/SHA256SUMS-blvm-ui-${platform}"
 

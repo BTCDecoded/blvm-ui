@@ -87,28 +87,102 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Build Windows (x86_64)
+    name: Build Windows (x86_64 + desktop installer)
+    needs: [web]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: staged/web-dist
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Test and build x86_64-pc-windows-msvc
+      - name: Test and build x86_64-pc-windows-msvc (headless + desktop container)
         shell: pwsh
         env:
           RUSTFLAGS: "-C debuginfo=0"
         run: |
           cargo test --locked --lib
           cargo build --release --locked --target x86_64-pc-windows-msvc --bin blvm-ui-next
-          .\target\x86_64-pc-windows-msvc\release\blvm-ui-next.exe --version
+          $vCli = (& .\target\x86_64-pc-windows-msvc\release\blvm-ui-next.exe --version | Out-String).Trim()
+          Write-Host "CLI: $vCli"
+          if ([string]::IsNullOrWhiteSpace($vCli) -or $vCli -notmatch 'blvm-ui-next') { throw "unexpected CLI --version: '$vCli'" }
+
+          cargo build --release --locked --target x86_64-pc-windows-msvc --features desktop --bin commons-node
+          $vApp = (& .\target\x86_64-pc-windows-msvc\release\commons-node.exe --version | Out-String).Trim()
+          Write-Host "Desktop: $vApp"
+          if ([string]::IsNullOrWhiteSpace($vApp) -or $vApp -notmatch 'commons-node') { throw "unexpected Desktop --version: '$vApp'" }
+
+      - name: Build NSIS Windows installer
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:REF_NAME }
+          $ver = $tag.TrimStart('v')
+          $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install -y nsis --no-progress
+          }
+
+          $stage = Join-Path $PWD "staged\nsis-root"
+          New-Item -ItemType Directory -Force -Path "$stage\web", "$stage\geo" | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\commons-node.exe" "$stage\commons-node.exe"
+          Copy-Item "target\x86_64-pc-windows-msvc\release\blvm-ui-next.exe" "$stage\blvm-ui-next.exe"
+          Copy-Item -Recurse -Force "staged\web-dist\*" "$stage\web\"
+          Copy-Item "geo\zone.tab" "$stage\geo\zone.tab"
+          Copy-Item "LICENSE" "$stage\LICENSE"
+          Copy-Item "README.md" "$stage\README.md"
+
+          # Bundle DB-IP Country Lite (CC BY 4.0) for offline peer map geolocation.
+          $now = (Get-Date).ToUniversalTime()
+          $months = @($now.ToString("yyyy-MM"), $now.AddMonths(-1).ToString("yyyy-MM"))
+          $geoOk = $false
+          foreach ($m in $months) {
+            $gz = Join-Path $env:TEMP "dbip-country-lite-$m.mmdb.gz"
+            $url = "https://download.db-ip.com/free/dbip-country-lite-$m.mmdb.gz"
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $gz -TimeoutSec 60
+              $inStream = [System.IO.File]::OpenRead($gz)
+              $gzip = New-Object System.IO.Compression.GZipStream($inStream, [System.IO.Compression.CompressionMode]::Decompress)
+              $outStream = [System.IO.File]::Create("$stage\geo\dbip-country-lite.mmdb")
+              $gzip.CopyTo($outStream)
+              $outStream.Close(); $gzip.Close(); $inStream.Close()
+              Remove-Item -Force -ErrorAction SilentlyContinue $gz
+              $geoOk = $true
+              Write-Host "Bundled DB-IP Country Lite ($m)"
+              break
+            } catch {
+              Write-Warning "Could not fetch DB-IP ($m): $_"
+            }
+          }
+          if (-not $geoOk) { throw "Failed to download DB-IP Country Lite database for Windows installer" }
+
+          New-Item -ItemType Directory -Force -Path "staged\installer" | Out-Null
+          $outExe = Join-Path $PWD "staged\installer\CommonsNode-$ver-windows-x86_64-setup.exe"
+          makensis /V3 "/DAPP_VERSION=$ver" "/DSTAGE_DIR=$stage" "/DOUT_FILE=$outExe" "/DREPO_ROOT=$PWD" "deploy\windows\installer.nsi"
+          if (-not (Test-Path $outExe)) { throw "NSIS did not produce $outExe" }
+          Get-Item $outExe | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
           name: bin-windows-x86_64
-          path: target/x86_64-pc-windows-msvc/release/blvm-ui-next.exe
+          path: |
+            target/x86_64-pc-windows-msvc/release/blvm-ui-next.exe
+            target/x86_64-pc-windows-msvc/release/commons-node.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows-x86_64
+          path: staged/installer/CommonsNode-*-windows-x86_64-setup.exe
           if-no-files-found: error
 
   package-and-release:
@@ -138,6 +212,11 @@ jobs:
           name: bin-windows-x86_64
           path: staged/windows-x86_64
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-windows-x86_64
+          path: staged/windows-installer
+
       - name: Install packaging tools
         run: |
           sudo apt-get update -qq
@@ -161,6 +240,8 @@ jobs:
           BIN_LINUX_X86_64: staged/linux-x86_64/blvm-ui-next
           BIN_LINUX_AARCH64: staged/linux-aarch64/blvm-ui-next
           BIN_WINDOWS_X86_64: staged/windows-x86_64/blvm-ui-next.exe
+          BIN_WINDOWS_DESKTOP_X86_64: staged/windows-x86_64/commons-node.exe
+          INSTALLER_WINDOWS_X86_64: staged/windows-installer/CommonsNode-${{ steps.tag.outputs.version }}-windows-x86_64-setup.exe
           SOURCE_COMMIT: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REQUIRE_RPM: "1"
@@ -180,6 +261,8 @@ jobs:
             "dist-release/blvm-ui-next-${VER}-linux-x86_64" \
             "dist-release/blvm-ui-next-${VER}-linux-aarch64" \
             "dist-release/blvm-ui-next-${VER}-windows-x86_64.exe" \
+            "dist-release/commons-node-${VER}-windows-x86_64.exe" \
+            "dist-release/CommonsNode-${VER}-windows-x86_64-setup.exe" \
             "dist-release/blvm-ui-${TAG}-linux-x86_64.tar.gz" \
             "dist-release/blvm-ui-${TAG}-linux-aarch64.tar.gz" \
             "dist-release/blvm-ui-${TAG}-windows-x86_64.zip" \

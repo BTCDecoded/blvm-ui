@@ -276,10 +276,12 @@ async fn perform_staged_swap(
     std::fs::write(&download_path, &bytes)
         .map_err(|e| (500, format!("Cannot write staged download: {e}")))?;
 
-    let (staged_bin, staged_web, staged_geo) = if is_archive {
-        extract_console_bundle(&download_path, stage_dir, platform).map_err(|e| (500, e))?
+    let running_name = exe.file_name().and_then(|n| n.to_str());
+    let (staged_bin, companion_bin, staged_web, staged_geo) = if is_archive {
+        extract_console_bundle(&download_path, stage_dir, platform, running_name)
+            .map_err(|e| (500, e))?
     } else {
-        (download_path.clone(), None, None)
+        (download_path.clone(), None, None, None)
     };
 
     #[cfg(unix)]
@@ -320,6 +322,23 @@ async fn perform_staged_swap(
         let _ = std::fs::rename(&backup_path, exe);
         let _ = std::fs::remove_file(&new_in_dir);
         return Err((500, format!("Cannot install updated console binary: {e}")));
+    }
+    // Keep companion binary (`blvm-ui-next.exe` beside `commons-node.exe` or vice versa) in sync.
+    if let Some((comp_name, comp_src)) = companion_bin {
+        let comp_dst = exe_dir.join(&comp_name);
+        if comp_dst.is_file() {
+            let comp_tmp = exe_dir.join(format!(".{comp_name}.new.{}", std::process::id()));
+            if std::fs::copy(&comp_src, &comp_tmp).is_ok() {
+                let comp_prev = exe_dir.join(format!("{comp_name}.prev"));
+                let _ = std::fs::remove_file(&comp_prev);
+                if std::fs::rename(&comp_dst, &comp_prev).is_ok() {
+                    if std::fs::rename(&comp_tmp, &comp_dst).is_err() {
+                        let _ = std::fs::rename(&comp_prev, &comp_dst);
+                    }
+                }
+                let _ = std::fs::remove_file(&comp_tmp);
+            }
+        }
     }
     let _ = crate::fsutil::sync_dir(exe_dir);
 
@@ -390,11 +409,19 @@ async fn expected_console_checksum(
     })
 }
 
+type ExtractedBundle = (
+    PathBuf,
+    Option<(String, PathBuf)>,
+    Option<PathBuf>,
+    Option<PathBuf>,
+);
+
 fn extract_console_bundle(
     archive: &Path,
     stage_dir: &Path,
     platform: &str,
-) -> Result<(PathBuf, Option<PathBuf>, Option<PathBuf>), String> {
+    running_name: Option<&str>,
+) -> Result<ExtractedBundle, String> {
     let out_dir = stage_dir.join("extracted");
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create extract dir: {e}"))?;
     let name = archive.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -438,12 +465,15 @@ fn extract_console_bundle(
         return Err(format!("Unsupported console archive format: {name}"));
     }
 
-    let bin_name = if platform.starts_with("windows-") {
+    let default_bin = if platform.starts_with("windows-") {
         "blvm-ui-next.exe"
     } else {
         "blvm-ui-next"
     };
-    let mut found_bin = None;
+    let want_desktop = platform.starts_with("windows-")
+        && running_name.is_some_and(|n| n.eq_ignore_ascii_case("commons-node.exe"));
+    let mut found_cli = None;
+    let mut found_desktop = None;
     let mut found_web = None;
     let mut found_geo = None;
     let mut stack = vec![out_dir];
@@ -460,13 +490,25 @@ fn extract_console_bundle(
                 } else {
                     stack.push(p);
                 }
-            } else if fname == bin_name {
-                found_bin = Some(p);
+            } else if fname.eq_ignore_ascii_case(default_bin) {
+                found_cli = Some(p);
+            } else if platform.starts_with("windows-") && fname.eq_ignore_ascii_case("commons-node.exe") {
+                found_desktop = Some(p);
             }
         }
     }
-    let bin = found_bin.ok_or_else(|| format!("Bundle {name} does not contain {bin_name}."))?;
-    Ok((bin, found_web, found_geo))
+    let (bin, companion) = if want_desktop {
+        let bin = found_desktop
+            .ok_or_else(|| format!("Bundle {name} does not contain commons-node.exe."))?;
+        let comp = found_cli.map(|p| ("blvm-ui-next.exe".to_string(), p));
+        (bin, comp)
+    } else {
+        let bin = found_cli
+            .ok_or_else(|| format!("Bundle {name} does not contain {default_bin}."))?;
+        let comp = found_desktop.map(|p| ("commons-node.exe".to_string(), p));
+        (bin, comp)
+    };
+    Ok((bin, companion, found_web, found_geo))
 }
 
 async fn smoke_test_console(bin: &Path) -> Result<(), String> {
@@ -484,7 +526,8 @@ async fn smoke_test_console(bin: &Path) -> Result<(), String> {
         ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    if !text.to_ascii_lowercase().contains("blvm-ui") {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("blvm-ui") && !lower.contains("commons-node") {
         return Err(format!("Unexpected --version output from updated binary: {}", text.trim()));
     }
     Ok(())
@@ -507,6 +550,57 @@ mod tests {
         assert!(!check_eligibility("self", PLATFORM_UNSUPPORTED, Some(&exe)).can_self_update);
         #[cfg(unix)]
         assert!(!check_eligibility("self", "linux-x86_64", Some(Path::new("/usr/bin/blvm-ui-next"))).can_self_update);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_bundle_extracts_matching_desktop_and_companion_binaries() {
+        let tmp = std::env::temp_dir().join(format!("blvm-self-winzip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("blvm-ui-v9.9.9-windows-x86_64");
+        std::fs::create_dir_all(src.join("web")).unwrap();
+        std::fs::create_dir_all(src.join("geo")).unwrap();
+        std::fs::write(src.join("commons-node.exe"), b"MZdesktop").unwrap();
+        std::fs::write(src.join("blvm-ui-next.exe"), b"MZcli").unwrap();
+        std::fs::write(src.join("web/index.html"), b"<html></html>").unwrap();
+        std::fs::write(src.join("geo/zone.tab"), b"# zone\n").unwrap();
+
+        let archive = tmp.join("blvm-ui-v9.9.9-windows-x86_64.zip");
+        let zip_ok = std::process::Command::new("zip")
+            .args(["-q", "-r"])
+            .arg(&archive)
+            .arg("blvm-ui-v9.9.9-windows-x86_64")
+            .current_dir(&tmp)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if zip_ok {
+            let stage_desktop = tmp.join("stage-desktop");
+            let (bin, comp, web, geo) = extract_console_bundle(
+                &archive,
+                &stage_desktop,
+                "windows-x86_64",
+                Some("commons-node.exe"),
+            )
+            .unwrap();
+            assert_eq!(bin.file_name().and_then(|n| n.to_str()), Some("commons-node.exe"));
+            assert_eq!(comp.as_ref().map(|(n, _)| n.as_str()), Some("blvm-ui-next.exe"));
+            assert!(web.is_some());
+            assert!(geo.is_some());
+
+            let stage_cli = tmp.join("stage-cli");
+            let (bin2, comp2, _, _) = extract_console_bundle(
+                &archive,
+                &stage_cli,
+                "windows-x86_64",
+                Some("blvm-ui-next.exe"),
+            )
+            .unwrap();
+            assert_eq!(bin2.file_name().and_then(|n| n.to_str()), Some("blvm-ui-next.exe"));
+            assert_eq!(comp2.as_ref().map(|(n, _)| n.as_str()), Some("commons-node.exe"));
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

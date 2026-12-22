@@ -5,6 +5,7 @@ pub mod control;
 pub mod feed;
 pub mod fsutil;
 pub mod geo;
+pub mod host;
 pub mod http;
 pub mod installer;
 pub mod managed;

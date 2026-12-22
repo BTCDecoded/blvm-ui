@@ -1,12 +1,9 @@
 use anyhow::Result;
+use blvm_ui_next::host::{save_all_feeds, start_host};
 use blvm_ui_next::managed;
-use blvm_ui_next::persist;
+use blvm_ui_next::settings::Mode;
 use blvm_ui_next::signals::shutdown_signal;
-use blvm_ui_next::state::{poll_tick, LiveState, Shared};
 use std::net::SocketAddr;
-use std::sync::Arc;
-use tokio::sync::RwLock;
-use tokio::time::{interval, Duration};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -32,82 +29,21 @@ async fn main() -> Result<()> {
     let listen: SocketAddr = std::env::var("BLVM_UI_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:3849".into())
         .parse()?;
-    if let Some(w) = blvm_ui_next::http::lan_listen_warning(listen, blvm_ui_next::http::allowed_hosts_configured()) {
-        tracing::warn!("{w}");
-    }
-    if let Some(w) = blvm_ui_next::auth::lan_auth_warning(listen, blvm_ui_next::auth::process_auth().enabled()) {
-        tracing::warn!("{w}");
-    }
-    // Mode, settings and (managed) the node agent. In standalone mode with no `console.json` this is
-    // the same as before: the target is BLVM_UI_RPC, else 127.0.0.1:48332.
-    let console = managed::Console::from_process();
-    tracing::info!(
-        mode = console.eff.mode.as_str(),
-        source = console.eff.mode_source,
-        setup_done = console.eff.setup_done,
-        "console mode"
-    );
-    {
-        let facts = console.local_facts();
-        match facts.page_size {
-            Some(n) => tracing::info!("page size {n} bytes"),
-            None => tracing::info!("page size unknown"),
-        }
-        if let Some(why) = facts.reason.as_deref().filter(|_| !facts.runs_here && console.is_managed()) {
-            tracing::warn!("the official node release does not run on this computer: {why}");
-        }
-    }
-    let mut live = LiveState::new(console.initial_rpc());
-    live.console = console;
-    live.restore(persist::load());
-    // The first /api/status already says which mode this is, before the first poll lands.
-    blvm_ui_next::state::stamp_power(&mut live);
-    let state: Shared = Arc::new(RwLock::new(live));
-    {
-        // Adopt a node that outlived the last console, or start one if asked. Does not block serving.
-        let state = Arc::clone(&state);
-        tokio::spawn(async move { managed::boot(&state).await });
-    }
-    {
-        let state = Arc::clone(&state);
-        tokio::spawn(async move {
-            let mut tick = interval(Duration::from_secs(1));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                tick.tick().await;
-                poll_tick(&state).await;
-            }
-        });
-    }
 
-    // Save Latest Blocks history a few seconds after it changes.
-    {
-        let state = Arc::clone(&state);
-        tokio::spawn(async move {
-            let mut tick = interval(Duration::from_secs(3));
-            loop {
-                tick.tick().await;
-                let dirty = state.write().await.take_dirty_feeds();
-                if let Some(views) = dirty {
-                    save_blocking(views).await;
-                }
-            }
-        });
-    }
+    let host = start_host(listen, false, Mode::Standalone).await?;
 
     tokio::select! {
-        r = blvm_ui_next::http::serve(listen, Arc::clone(&state)) => r?,
+        r = host.server => r??,
         _ = shutdown_signal() => {
-            let views = state.write().await.all_feeds();
-            save_blocking(views).await;
+            save_all_feeds(&host.state).await;
             tracing::info!("blvm-ui-next stopped; block history saved");
             // Managed node: stop it first (default) or leave it running. A second Ctrl-C quits
             // without waiting; the node keeps draining on its own.
             tokio::select! {
-                _ = managed::shutdown(&state) => {}
+                _ = managed::shutdown(&host.state) => {}
                 _ = shutdown_signal() => {
                     tracing::warn!("second signal: quitting without waiting for the node");
-                    if let Some(a) = state.read().await.console.agent.clone() {
+                    if let Some(a) = host.state.read().await.console.agent.clone() {
                         a.detach();
                     }
                 }
@@ -115,13 +51,6 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
-}
-
-async fn save_blocking(views: std::collections::BTreeMap<String, persist::StoredView>) {
-    let res = tokio::task::spawn_blocking(move || persist::save(&views)).await;
-    if let Ok(Err(e)) = res {
-        tracing::warn!("block history: save failed: {e}");
-    }
 }
 
 /// `agent [--root <dir>]`: run the node agent until SIGTERM, then stop the node and exit 0.
