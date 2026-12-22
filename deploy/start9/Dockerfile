@@ -1,4 +1,4 @@
-ARG BLVM_UI_TAG=0.2.7
+ARG BLVM_UI_TAG=0.2.8
 FROM ghcr.io/btcdecoded/blvm-ui:${BLVM_UI_TAG}
 
 USER root

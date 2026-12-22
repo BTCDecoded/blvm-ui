@@ -1,6 +1,6 @@
 id: blvm-ui
 title: Commons Node
-version: 0.2.7
+version: 0.2.8
 release-notes: >-
   Commons Node operator console with BLVM (Standard) and BLVM Minimal managed node
   options, live sync and peer globe (DB-IP Country Lite), mempool & fee estimates,
