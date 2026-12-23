@@ -1,14 +1,14 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { ApiError, getSettings, nodeAction, patchSettings } from "./api";
+  import { ApiError, fetchStatus, getSettings, nodeAction, patchSettings } from "./api";
   import Confirm from "./Confirm.svelte";
   import { fmt } from "./format";
   import Icon from "./Icon.svelte";
   import { fmtBytes, networkById } from "./networks";
   import PrunePicker from "./PrunePicker.svelte";
   import { keepMax, PRUNE_DEFAULT, pendingText, storageText, storageView, toKeep, validKeep, type StorageChoice } from "./pruning";
-  import { ui } from "./status.svelte";
-  import type { ConsoleSettings } from "./types";
+  import { applySnap, ui } from "./status.svelte";
+  import type { ConsoleSettings, Snapshot } from "./types";
 
   // The managed "Blocks to keep" card: block pruning for the network the node runs on. The node reads the setting
   // at start, so a change applies at the next start or after Restart. Going from a pruned node back to a full one
@@ -27,9 +27,8 @@
   // The host is deleting this network's chain data right now (it keeps going when a Save request times out).
   const wiping = $derived(row?.wiping === true);
 
-  const FIRST_STOP_NOTE = "The node must be stopped first.";
   const CONVERT_WARNING =
-    "The node converts the existing store on its next start: it deletes old blocks one by one from the start of the chain and does not answer meanwhile. Minutes on Testnet4, possibly hours on mainnet.";
+    "The node restarts and converts the existing store: it deletes old blocks one by one from the start of the chain and does not answer meanwhile. Minutes on Testnet4, possibly hours on mainnet.";
 
   let settings = $state<ConsoleSettings>({});
   let loaded = $state(false);
@@ -48,8 +47,8 @@
   const valid = $derived(value !== undefined);
   const dirty = $derived(valid && value !== stored);
   const effective = $derived(settings.prune_effective?.network === net?.id ? settings.prune_effective : null);
-  // Chain data on disk: the host's live answer, else what the status says about the folder.
-  const hasData = $derived(effective ? effective.has_data : !!row?.has_data);
+  // Chain data on disk. Settings can lag behind a wipe-and-resync, so the live folder facts win too.
+  const hasData = $derived(!!effective?.has_data || !!row?.has_data || (row?.bytes ?? 0) > 0);
   // Chain data that a pruning node has worked on: only that makes "back to a full node" a deletion. (A host that
   // does not say, or a setting changed behind this page's back, is caught by the host's 409 `needs: "wipe"`.)
   const hasPrunedData = $derived(!!effective?.has_pruned_data);
@@ -136,13 +135,20 @@
       err = "";
       convertOpen = true;
     } else {
-      void patch(false);
+      void apply(false);
     }
+  }
+
+  // Save writes the setting, then restarts a running node so the change is not left waiting for a later Restart.
+  async function apply(confirmWipe: boolean) {
+    if (!(await patch(confirmWipe))) return false;
+    if (active) return await restart();
+    return true;
   }
 
   let convertOpen = $state(false);
   async function convert() {
-    if (await patch(false)) convertOpen = false;
+    if (await apply(false)) convertOpen = false;
   }
 
   let wipeOpen = $state(false);
@@ -151,19 +157,51 @@
   $effect(() => {
     if (wiping) wipeOpen = false;
   });
-  async function wipe() {
-    if (await patch(true)) wipeOpen = false;
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const nodeStopped = (snap: Snapshot) => {
+    const st = snap.managed?.process.state;
+    return st !== "running" && st !== "starting" && st !== "stopping";
+  };
+  async function waitUntilStopped() {
+    const deadline = Date.now() + 220_000;
+    while (Date.now() < deadline) {
+      const snap = await fetchStatus(AbortSignal.timeout(3000));
+      applySnap(snap);
+      if (nodeStopped(snap)) return;
+      await sleep(400);
+    }
+    throw new Error("The node did not stop.");
   }
-  async function stopNode() {
-    if (stopping) return;
+
+  // Back to a full node: stop if needed, delete the pruned store, then start again so the chain downloads.
+  async function wipe() {
+    if (stopping || saving || wiping) return;
+    const resume = active;
     stopping = true;
     err = "";
     try {
-      const d = await nodeAction("stop");
-      if (d.status) ui.snap = d.status;
-      if (d.error) err = d.error;
+      if (resume) {
+        const d = await nodeAction("stop");
+        if (d.status) applySnap(d.status);
+        if (d.error) throw new Error(d.error);
+        await waitUntilStopped();
+      }
+      if (!(await patch(true))) {
+        if (resume) {
+          const started = await nodeAction("start");
+          if (started.status) applySnap(started.status);
+          if (started.error) err = started.error;
+        }
+        return;
+      }
+      wipeOpen = false;
+      if (resume) {
+        const started = await nodeAction("start");
+        if (started.status) applySnap(started.status);
+        if (started.error) err = started.error;
+      }
     } catch (e) {
-      err = e instanceof Error ? e.message : "Could not stop the node.";
+      err = e instanceof Error ? e.message : "Could not switch back to a full node.";
     } finally {
       stopping = false;
     }
@@ -173,16 +211,22 @@
   let confirmOpen = $state(false);
   let restarting = $state(false);
   async function restart() {
-    if (restarting) return;
+    if (restarting) return false;
     restarting = true;
     err = "";
     try {
       const d = await nodeAction("restart");
       if (d.status) ui.snap = d.status;
-      if (d.error) err = d.error;
-      else confirmOpen = false;
+      if (d.error) {
+        err = d.error;
+        return false;
+      }
+      confirmOpen = false;
+      warning = "";
+      return true;
     } catch (e) {
       err = e instanceof Error ? e.message : "The restart failed.";
+      return false;
     } finally {
       restarting = false;
     }
@@ -204,11 +248,10 @@
     {#if !loaded}
       <p class="ui-note mt-3">{err || "Loading…"}</p>
     {:else}
-      <PrunePicker {net} bind:choice bind:keep max={known.max} live={known.live} id="settings-prune" />
+      <PrunePicker {net} bind:choice bind:keep max={known.max} live={known.live} usedBytes={row?.bytes ?? 0} id="settings-prune" />
       {#if removing && hasPrunedData}
         <p class="ui-note ui-warn mt-3">
-          Going back to a full node means downloading the whole chain again: the console deletes this network's chain
-          data first.
+          Going back to a full node deletes this network's pruned chain data and downloads the chain again.
         </p>
       {:else if lowering && hasData && dirty}
         <p class="ui-note ui-warn mt-3">{CONVERT_WARNING}</p>
@@ -225,7 +268,7 @@
         </button>
         {#if savedNote && !dirty}<span class="ui-note" role="status">Saved.</span>{/if}
       </div>
-      {#if warning}<p class="ui-note ui-warn mt-3" role="status">{warning}</p>{/if}
+      {#if warning && (restarting || storage.pending || !active)}<p class="ui-note ui-warn mt-3" role="status">{warning}</p>{/if}
       {#if note}<p class="ui-note mt-3" role="status">{note}</p>{/if}
       {#if active || nodeAnswers}
         <p class="ui-sub mb-2 mt-4">The node is running with</p>
@@ -240,9 +283,9 @@
             ? `pruning: keeps the newest ${fmt(effective.keep_blocks)} blocks`
             : "no pruning: keeps every block"}</code>
       {/if}
-      {#if active}
+      {#if active && storage.pending}
         <div class="restart">
-          <p class="ui-note min-w-0">Applies at the next start.</p>
+          <p class="ui-note min-w-0">Saved. Restart the node to apply it.</p>
           <button type="button" class="ui-btn" disabled={restarting || wiping || agentGone || m.switch?.phase === "stopping" || m.switch?.phase === "starting"} onclick={() => (confirmOpen = true)}>
             Restart now
           </button>
@@ -254,7 +297,7 @@
   {/if}
 </article>
 
-<Confirm bind:open={convertOpen} title="Convert the existing chain data?" confirmLabel="Save" busy={saving} disabled={wiping} onconfirm={convert}>
+<Confirm bind:open={convertOpen} title="Convert the existing chain data?" confirmLabel="Save and restart" busy={saving || restarting} disabled={wiping} onconfirm={convert}>
   <p>{CONVERT_WARNING}</p>
   <p class="mt-2">Blocks that are deleted do not come back unless you download the chain again.</p>
   {#if err}<p class="ui-bad">{err}</p>{/if}
@@ -263,25 +306,18 @@
 <Confirm
   bind:open={wipeOpen}
   title="Delete the chain data for {net?.label ?? 'this network'}?"
-  confirmLabel="Delete and download again"
-  busy={saving}
-  disabled={active || stopping || wiping || agentGone}
+  confirmLabel="Switch to full node"
+  busy={saving || stopping}
+  disabled={wiping || agentGone}
   onconfirm={wipe}
 >
   <p>
-    The node cannot go back to a full node without downloading the chain again. The console deletes
-    {row && row.bytes > 0 ? `${fmtBytes(row.bytes)} of` : "the"} pruned chain data for {net?.label ?? "this network"}
-    and the node downloads everything again. {FIRST_STOP_NOTE}
+    The pruned blocks are gone, so this deletes
+    {row && row.bytes > 0 ? `${fmtBytes(row.bytes)} of` : "the"} chain data for {net?.label ?? "this network"}
+    and downloads the chain again as a full node. The node stops, the data is deleted, and the node starts again.
   </p>
   {#if agentGone}
-    <p class="ui-bad mt-3">The node agent is not answering, so the console cannot confirm that the node is stopped.</p>
-  {/if}
-  {#if active}
-    <p class="mt-3">
-      <button type="button" class="ui-btn-ghost" disabled={stopping || agentGone} onclick={stopNode}>
-        {stopping ? "Stopping…" : "Stop the node"}
-      </button>
-    </p>
+    <p class="ui-bad mt-3">The node agent is not answering, so the console cannot switch this node.</p>
   {/if}
   {#if err}<p class="ui-bad">{err}</p>{/if}
 </Confirm>

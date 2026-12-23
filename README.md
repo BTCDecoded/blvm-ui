@@ -153,15 +153,15 @@ What you see depends on the mode.
 * **Validation (Advanced).** Collapsed under Settings → Chain. Every block is still downloaded and its scripts and signatures are checked; the height is recorded for the node, and on the node this console starts that height does not skip those checks.
 * **Blocks to keep.** Block pruning for the current network (the same two choices, slider and number box as the wizard).
   *Save* stores it. Switching pruning **on or lower** over chain data that is already on disk asks first (the node then
-  converts the store at its next start: slow, and it does not answer meanwhile). Going **back to a full node** from a store
-  that a pruning node has worked on needs the data deleted and downloaded again: the card says how much, asks, and has a
-  *Stop the node* button, because the node must be stopped first (the confirm button stays disabled while the node agent
-  on Umbrel does not answer). Taking back a pruning setting that was saved but never used (no node was started with it) is a
+  restarts and converts the store: slow, and it does not answer meanwhile). Going **back to a full node** from a store
+  that a pruning node has worked on needs the data deleted and downloaded again: the card says how much, asks, then stops
+  the node, deletes the data, and starts it again (the confirm button stays disabled while the node agent on Umbrel does
+  not answer). Taking back a pruning setting that was saved but never used (no node was started with it) is a
   plain save: nothing is deleted. While the host deletes the chain data (`managed.networks[].wiping` of the current network)
   the card shows *Deleting the chain data…* with a spinner, *Save*, the delete confirmation and *Restart now* are disabled,
   and a timed-out *Save* is not reported as an error (the delete carries on); the wipe confirmation is also disabled while
   the node is stopping. The card also shows what the running node is doing and the *restart pending* chip. The
-  node reads the setting at start, so while it runs the card says *Applies at the next start* and offers *Restart now*.
+  node reads the setting at start, so Save restarts a running node to apply it. *Restart now* appears only if a saved change is still waiting.
 * **Updates.** Installed version, latest release, and *Update to vX* when a newer one exists. The update downloads,
   checks, tests the new program, installs it, restarts the node, and **puts the old program back by itself** if the new
   one does not come up. When updates are turned off, or left to an app store (`BLVM_UI_UPDATES`), the card says

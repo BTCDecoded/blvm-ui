@@ -596,7 +596,7 @@ export function createManaged(chain) {
   // with chain data needs confirm_wipe (and a stopped node); adding or lowering with data carries a warning.
   const PRUNE_MIN = 288;
   const PRUNE_MAX = 100_000_000;
-  const PRUNE_WARNING = "The node converts the existing store on its next start: it deletes old blocks one by one from the start of the chain and does not answer meanwhile. Minutes on Testnet4, possibly hours on mainnet.";
+  const PRUNE_WARNING = "The node restarts and converts the existing store: it deletes old blocks one by one from the start of the chain and does not answer meanwhile. Minutes on Testnet4, possibly hours on mainnet.";
   const PRUNE_NOTE = "Blocks the node has already deleted do not come back. Only the blocks that arrive from now on are kept.";
   const pruneOk = (v) => v === null || (Number.isInteger(v) && v >= PRUNE_MIN && v <= PRUNE_MAX);
   const pruneMsg = (what) => `${what} must be null (keep every block) or a whole number from ${PRUNE_MIN} to ${PRUNE_MAX}.`;
