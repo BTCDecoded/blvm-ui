@@ -106,15 +106,16 @@
             <small class="mb-2 text-[1.95rem] text-muted">%</small>
           </p>
           <p class="mt-[0.65rem] text-[1.1375rem] text-muted">{behindLine(s)}</p>
-          {#if rate}
-            <p class="ui-sub sync-note" aria-label="Sync speed">{rate}</p>
-          {/if}
-          {#if waiting}
-            <p class="ui-sub sync-note" role="status">
-              Waiting for a missing block from a peer; the queue continues when it arrives
-            </p>
-          {/if}
-          <div class="mt-[1.3rem] h-[0.4875rem] max-w-xl overflow-hidden rounded-full bg-faint/30">
+          <div class="sync-status" aria-live="polite">
+            {#if rate}
+              <p class="ui-sub sync-note" aria-label="Sync speed">{rate}</p>
+            {:else if waiting}
+              <p class="ui-sub sync-note" role="status">
+                Waiting for a missing block from a peer; the queue continues when it arrives
+              </p>
+            {/if}
+          </div>
+          <div class="mt-[0.95rem] h-[0.4875rem] max-w-xl overflow-hidden rounded-full bg-faint/30">
             <i class="block h-full rounded-full bg-orange" style="width:{pct}%"></i>
           </div>
         </div>
@@ -266,10 +267,10 @@
   }
   .sync-card {
     display: flex;
-    /* Grows with the window but never shrinks below its content: stacked (narrow) the card is taller than 24rem
+    /* Grows with the window but never shrinks below its content: stacked (narrow) the card is taller than 21rem
        and the page scrolls, instead of the panels drawing over each other. */
     flex: 1 0 auto;
-    min-height: 24rem;
+    min-height: 21rem;
     flex-direction: column;
     /* The card is its own size container, like the Settings sub-page: the layout follows the room the card really
        has (the window minus the sidebar), not the window width. */
@@ -331,8 +332,14 @@
     background: rgb(5 5 5 / 0.55);
     padding: 0.7rem 1.625rem;
   }
+  .sync-status {
+    min-height: 1.45rem;
+    margin-top: 0.4rem;
+    display: flex;
+    align-items: center;
+  }
   .sync-note {
-    margin-top: 0.55rem;
+    margin-top: 0;
     max-width: 36rem;
     /* A sentence, not a label: keep the small-print look but not the capitals. */
     text-transform: none;

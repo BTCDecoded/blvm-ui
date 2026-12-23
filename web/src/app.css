@@ -137,78 +137,31 @@ body {
   animation: globe-dot 3.6s ease-in-out infinite;
 }
 
-/* Matte extruded blocks. One depth + 45° skew so top and side share a corner. */
+/* Matte extruded blocks. Compact 3D bevel contained within the rail viewport. */
 .iso {
-  --d: clamp(10px, 8%, 16px);
+  --d: clamp(7px, 7.5%, 10px);
   position: relative;
   width: 100%;
   aspect-ratio: 1;
   padding: var(--d) var(--d) 0 0;
+  box-sizing: border-box;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.iso::before,
-.iso::after {
-  content: "";
-  position: absolute;
-  z-index: 0;
-  pointer-events: none;
-}
-/* Faint pool of light on the floor, so the dark shadow has something to contrast with. */
-.iso::before {
-  left: -14%;
-  right: -8%;
-  bottom: -3.55rem;
-  height: 3rem;
-  background: radial-gradient(
-    ellipse at center,
-    rgb(240 220 180 / 0.13) 0%,
-    rgb(240 220 180 / 0.07) 38%,
-    rgb(240 220 180 / 0.02) 58%,
-    transparent 72%
-  );
-}
-/* Contact shadow: solid dark core, soft edge. */
-.iso::after {
-  left: 2%;
-  right: 8%;
-  bottom: -2.95rem;
-  height: 1.8rem;
-  background: radial-gradient(
-    ellipse at center,
-    rgb(0 0 0 / 1) 0%,
-    rgb(0 0 0 / 0.95) 35%,
-    rgb(0 0 0 / 0.55) 58%,
-    transparent 76%
-  );
-  filter: blur(1.5px);
-}
-.iso.is-empty::before {
-  opacity: 0.8;
-}
-.iso.is-leaving .iso-front {
-  border-color: #4a4334;
-}
-.iso.is-leaving.is-empty .iso-front {
-  background: #221e18;
-  border-color: #4a4334;
-}
-.iso.is-leaving.is-empty .iso-top {
-  background: #2c271f;
-  border-color: #4a4334;
-}
-.iso.is-leaving.is-empty .iso-right {
-  background: #18150f;
-  border-color: #4a4334;
+.cube-btn:hover .iso:not(.is-empty) {
+  transform: translateY(-3px);
 }
 .iso-cube {
   position: relative;
   z-index: 1;
   width: 100%;
   height: 100%;
+  box-shadow: 0 10px 18px -6px rgb(0 0 0 / 0.85);
 }
 .iso-face {
   position: absolute;
   pointer-events: none;
   box-sizing: border-box;
+  transition: border-color 0.2s ease;
 }
 .iso-front {
   inset: 0;
@@ -217,14 +170,26 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 0.22rem;
+  padding: 0.35rem;
   overflow: hidden;
-  background: #161410;
-  border: 1px solid #3a3428;
+  background: linear-gradient(180deg, #1b1814 0%, #13110e 100%);
+  border: 1px solid #352f24;
   color: var(--color-cream);
   text-align: center;
   line-height: 1.1;
-  font-size: clamp(0.7rem, 2.1vw, 1.05rem);
-  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.cube-btn:hover .iso:not(.is-new):not(.is-empty) .iso-front {
+  border-color: rgb(247 147 26 / 0.65);
+  background: linear-gradient(180deg, #211d17 0%, #171410 100%);
+}
+.iso.is-selected:not(.is-new) .iso-front {
+  border-color: var(--color-orange);
+  box-shadow: inset 0 0 0 1px rgb(247 147 26 / 0.35);
+}
+.iso.is-selected.is-new .iso-front {
+  box-shadow: inset 0 0 0 2px rgb(255 246 228 / 0.75);
 }
 .iso-top {
   top: calc(-1 * var(--d));
@@ -232,8 +197,8 @@ body {
   width: 100%;
   height: var(--d);
   z-index: 3;
-  background: #221e18;
-  border: 1px solid #3a3428;
+  background: #252019;
+  border: 1px solid #352f24;
   transform: skewX(-45deg);
   transform-origin: bottom left;
 }
@@ -243,52 +208,53 @@ body {
   width: var(--d);
   height: 100%;
   z-index: 1;
-  background: #0e0c0a;
-  border: 1px solid #3a3428;
+  background: #0d0b09;
+  border: 1px solid #352f24;
   transform: skewY(-45deg);
   transform-origin: top left;
 }
 .iso-dash {
-  opacity: 0.65;
-  font-size: 0.7em;
+  opacity: 0.6;
+  font-size: 0.72em;
+  line-height: 0.85;
 }
-.iso-front em {
-  margin-top: 0.35em;
-  font-style: normal;
-  font-size: 0.58rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  opacity: 0.8;
+.iso.is-new .iso-cube {
+  box-shadow:
+    0 12px 22px -8px rgb(247 147 26 / 0.32),
+    0 10px 18px -6px rgb(0 0 0 / 0.85);
 }
 .iso.is-new .iso-front {
-  background: var(--color-cube-new);
-  border-color: #a8620c;
+  background: linear-gradient(180deg, #ff9f2e 0%, #f7931a 100%);
+  border-color: #b4690e;
   color: var(--color-cube-ink);
 }
 .iso.is-new .iso-top {
-  background: var(--color-cube-new-top);
-  border-color: #a8620c;
+  background: #d88318;
+  border-color: #b4690e;
 }
 .iso.is-new .iso-right {
-  background: var(--color-cube-new-side);
-  border-color: #a8620c;
+  background: #a45f0b;
+  border-color: #b4690e;
 }
 .iso.is-chunk .iso-front {
   color: var(--color-orange);
   border-color: #6a4a18;
 }
+.iso.is-empty .iso-cube {
+  box-shadow: none;
+}
 .iso.is-empty .iso-front {
-  background: #12100e;
-  border-color: #2a261c;
+  background: rgb(18 16 14 / 0.55);
+  border: 1px dashed #2a261c;
   color: transparent;
 }
 .iso.is-empty .iso-top {
-  background: #1a1814;
-  border-color: #2a261c;
+  background: rgb(26 24 20 / 0.45);
+  border-color: #252118;
 }
 .iso.is-empty .iso-right {
-  background: #0c0b09;
-  border-color: #2a261c;
+  background: rgb(12 11 9 / 0.45);
+  border-color: #252118;
 }
 
 .iso-flow {
@@ -305,32 +271,32 @@ body {
   stroke: #f7931a;
   stroke-linecap: round;
   stroke-linejoin: round;
-  animation: cube-flow 1.7s linear infinite;
+  animation: cube-flow 1.9s linear infinite;
 }
 .iso.is-new .iso-flow path {
   stroke: #fff6e4;
 }
 .iso-flow .f0 {
-  stroke-width: 2.4;
+  stroke-width: 2.2;
   stroke-dasharray: 7 400;
-  opacity: 1;
+  opacity: 0.95;
 }
 .iso-flow .f1 {
-  stroke-width: 2.15;
+  stroke-width: 1.95;
   stroke-dasharray: 16 400;
-  opacity: 0.58;
+  opacity: 0.52;
   animation-delay: 0.055s;
 }
 .iso-flow .f2 {
-  stroke-width: 1.9;
+  stroke-width: 1.7;
   stroke-dasharray: 28 400;
-  opacity: 0.28;
+  opacity: 0.24;
   animation-delay: 0.11s;
 }
 .iso-flow .f3 {
-  stroke-width: 1.65;
+  stroke-width: 1.45;
   stroke-dasharray: 42 400;
-  opacity: 0.1;
+  opacity: 0.08;
   animation-delay: 0.175s;
 }
 @keyframes cube-flow {
@@ -339,6 +305,16 @@ body {
   }
   to {
     stroke-dashoffset: -196;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .iso,
+  .iso-face {
+    transition: none;
+  }
+  .iso-flow path {
+    animation: none;
+    opacity: 0;
   }
 }
 

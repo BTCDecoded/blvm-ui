@@ -1,6 +1,5 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { cubicOut } from "svelte/easing";
   import { fetchBlock } from "./api";
   import BlockCube from "./BlockCube.svelte";
   import { fmt } from "./format";
@@ -11,8 +10,6 @@
   import type { BlockInfo, FeedItem } from "./types";
 
   const s = $derived(ui.snap);
-  let known = $state(new Set<string>());
-  let lastRpc = $state("");
 
   // Block inspector drawer state.
   let selectedHeight = $state<number | null>(null);
@@ -22,6 +19,10 @@
   let hashCopied = $state(false);
 
   async function inspectHeight(height: number) {
+    if (selectedHeight === height && blockInfo && !blockLoading) {
+      closeInspector();
+      return;
+    }
     selectedHeight = height;
     blockLoading = true;
     blockErr = "";
@@ -52,71 +53,52 @@
     }
   }
 
-  let stage = $state<HTMLOListElement | undefined>();
-  let cubePx = $state(143);
-  // Whole blocks on screen. The half block fading out on the left is extra.
-  let visible = $state(4);
-  const GAP = 16;
-  const PEEK = 0.5;
-  const MIN_VISIBLE = 3;
-
-  // First sync (`ibd`): the host sends one tile per height while the tip creeps forward by a few blocks per poll,
-  // and each one would slide in over 650 ms, which reads like a counter although the node validated a handful of
-  // blocks in that second. So the rail builds its own list from the polls it sees: at most ONE new tile per poll,
-  // showing the newest height, with "+N" on it when the tip moved by more than one. Near the tip (`ibd` false)
-  // blocks arrive one at a time and the host's tiles are shown as they are.
-  type Tile = FeedItem & { jump?: number };
+  type Tile = FeedItem & { jump?: number; stableKey: string };
   const KEEP = 24;
-  let ibdTiles = $state<Tile[]>([]);
-  let ibdTip = -1;
-  let ibdRpc = "";
-  $effect(() => {
-    // One run per status poll (each poll is a new snapshot object), also when nothing has changed.
-    const snap = ui.snap;
-    untrack(() => {
-      const feed = snap.feed || [];
-      const head = feed[0];
-      if (!snap.ibd || !head) {
-        if (ibdTiles.length) ibdTiles = [];
-        ibdTip = -1;
-        return;
-      }
-      if (snap.rpc_addr !== ibdRpc || ibdTiles.length === 0 || head.end < ibdTip) {
-        // First poll of the sync, another node, or the tip went back (restart, reorg): start from the host's newest tile.
-        ibdRpc = snap.rpc_addr;
-        ibdTiles = [head];
-        ibdTip = head.end;
-        return;
-      }
-      if (head.end > ibdTip) {
-        const jump = head.end - ibdTip;
-        ibdTiles = [
-          { kind: "block", start: head.end, end: head.end, label: String(head.end), key: `ibd:${head.end}`, jump },
-          ...ibdTiles,
-        ].slice(0, KEEP);
-        ibdTip = head.end;
-      }
-    });
-  });
-  const source = $derived<Tile[]>(s.ibd && ibdTiles.length ? ibdTiles : s.feed || []);
-  const pack = $derived(source.slice(0, visible + 1));
-  const newestKey = $derived(pack[0]?.key ?? "");
-  const waiting = $derived(!!s.feed_waiting);
+  const MIN_VISIBLE = 3;
+  const MAX_VISIBLE = 10;
+  const MIN_CONN = 20;
+  const RIGHT_BEVEL_PAD = 12;
+
+  function stableKey(item: FeedItem): string {
+    return item.kind === "chunk" && item.start !== item.end
+      ? `range:${item.start}:${item.end}`
+      : `h:${item.end}`;
+  }
+
+  function toTile(item: FeedItem, jump?: number): Tile {
+    return { ...item, stableKey: stableKey(item), ...(jump ? { jump } : {}) };
+  }
+
+  // Resolution-aware tile height derived strictly from viewport height — never from container width.
+  // Keeping card height independent of width eliminates the ResizeObserver <-> scrollbar flicker loop.
+  function tileSizeForHeight(h: number): number {
+    if (h >= 1120) return 126;
+    if (h >= 900) return 114;
+    if (h >= 760) return 102;
+    return 90;
+  }
+
+  let viewport = $state<HTMLDivElement | undefined>();
+  let tilePx = $state(114);
+  let visible = $state(6);
+  let connPx = $state(28);
 
   $effect(() => {
-    const el = stage;
+    const el = viewport;
     if (!el) return;
     const fit = () => {
+      const nextTile = tileSizeForHeight(window.innerHeight);
       const w = el.clientWidth;
-      // Block size follows window height (the size it has always had);
-      // wider windows fit more blocks instead of bigger ones.
-      // Below 900px tall they shrink faster so the sync card above keeps its room.
-      const h = window.innerHeight;
-      const target = Math.max(72, h * 0.185 - Math.max(0, 900 - h) * 0.35);
-      const n = Math.max(MIN_VISIBLE, Math.round((w - PEEK * target) / (target + GAP)));
-      // Resize slightly so n blocks + the half block fill the width exactly.
+      const n = Math.max(
+        MIN_VISIBLE,
+        Math.min(MAX_VISIBLE, Math.floor((w - RIGHT_BEVEL_PAD + MIN_CONN) / (nextTile + MIN_CONN))),
+      );
+      const nextConn =
+        n > 1 ? Math.max(MIN_CONN, Math.floor((w - RIGHT_BEVEL_PAD - n * nextTile) / (n - 1))) : MIN_CONN;
+      tilePx = nextTile;
       visible = n;
-      cubePx = Math.max(56, Math.floor((w - n * GAP) / (n + PEEK)));
+      connPx = nextConn;
     };
     const ro = new ResizeObserver(fit);
     ro.observe(el);
@@ -128,116 +110,238 @@
     };
   });
 
-  type Slot =
-    | { empty: true; key: string }
-    | { empty: false; key: string; item: Tile };
+  // During IBD, keep at most one new tile per status poll with a "+N" jump badge, using the same
+  // stableKey format (`h:<height>`) as live mode so exiting IBD does not reset or flicker the rail.
+  let ibdTiles = $state<Tile[]>([]);
+  let ibdTip = -1;
+  let ibdRpc = "";
+  $effect(() => {
+    const snap = ui.snap;
+    untrack(() => {
+      const feed = snap.feed || [];
+      const head = feed[0];
+      if (!snap.ibd || !head) {
+        if (ibdTiles.length) ibdTiles = [];
+        ibdTip = -1;
+        return;
+      }
+      if (snap.rpc_addr !== ibdRpc || ibdTiles.length === 0 || head.end < ibdTip) {
+        ibdRpc = snap.rpc_addr;
+        ibdTiles = [toTile(head)];
+        ibdTip = head.end;
+        return;
+      }
+      if (head.end > ibdTip) {
+        const jump = head.end - ibdTip;
+        const next: Tile = {
+          kind: "block",
+          start: head.end,
+          end: head.end,
+          label: String(head.end),
+          key: `h:${head.end}`,
+          stableKey: `h:${head.end}`,
+          jump,
+        };
+        ibdTiles = [next, ...ibdTiles.filter((t) => t.stableKey !== next.stableKey)].slice(0, KEEP);
+        ibdTip = head.end;
+      }
+    });
+  });
 
-  // Oldest on the left, newest on the right. Slot 0 is the half block fading out,
-  // slot 1 is dimmed a little so the fade reads left to right. Empty blocks pad
-  // the left until real blocks arrive and push them out.
-  const slotsList = $derived.by((): Slot[] => {
-    const empties = visible + 1 - pack.length;
-    const out: Slot[] = [];
-    for (let i = 0; i < empties; i++) {
-      out.push({ empty: true, key: `empty:${i}` });
-    }
-    for (const item of [...pack].reverse()) {
-      out.push({ empty: false, key: item.key, item });
+  const source = $derived.by<Tile[]>(() => {
+    if (s.ibd && ibdTiles.length) return ibdTiles;
+    const seen = new Set<string>();
+    const out: Tile[] = [];
+    for (const item of s.feed || []) {
+      const t = toTile(item);
+      if (seen.has(t.stableKey)) continue;
+      seen.add(t.stableKey);
+      out.push(t);
     }
     return out;
   });
 
-  // Slide blocks left when a new one arrives. Right edges line up, so a block
-  // moving into the half slot keeps its visible half in place.
-  function roll(node: Element, { from, to }: { from: DOMRect; to: DOMRect }) {
-    const dx = from.right - to.right;
-    if (!dx) return { duration: 0 };
-    return {
-      duration: 650,
-      easing: cubicOut,
-      css: (_t: number, u: number) => `transform: translateX(${u * dx}px)`,
-    };
+  const active = $derived(source.slice(0, visible));
+  const newestKey = $derived(active[0]?.stableKey ?? "");
+  const tipHeight = $derived(active[0]?.end ?? null);
+  const waiting = $derived(!!s.feed_waiting);
+
+  // Smooth clipped conveyor shift: when new block(s) arrive on the right, temporarily keep the
+  // just-evicted oldest block(s) on the left of the right-aligned track, start shifted right by
+  // `added * step`, then glide smoothly to `0` so old blocks fade gently out the left mask instead
+  // of shooting out of flex flow.
+  type Slot =
+    | { empty: true; key: string }
+    | { empty: false; key: string; item: Tile };
+
+  let departing = $state<Slot[]>([]);
+  let trackOffset = $state(0);
+  let trackAnimating = $state(false);
+  let lastRpc = "";
+  let prevVisibleSlots: Slot[] = [];
+  let animTimer: ReturnType<typeof setTimeout> | null = null;
+  let raf1 = 0;
+  let raf2 = 0;
+
+  function buildSlots(list: Tile[], cap: number): Slot[] {
+    const empties = Math.max(0, cap - list.length);
+    const out: Slot[] = [];
+    for (let i = 0; i < empties; i++) {
+      out.push({ empty: true, key: `empty:${i}` });
+    }
+    for (const item of [...list].reverse()) {
+      out.push({ empty: false, key: item.stableKey, item });
+    }
+    return out;
   }
 
-  // The block that drops off the left end slides a bit further and fades away.
-  function drop(_node: Element) {
-    return {
-      duration: 650,
-      easing: cubicOut,
-      css: (t: number, u: number) => `opacity: ${t * 0.35}; transform: translateX(${-u * cubePx * 0.5}px)`,
-    };
+  const baseSlots = $derived(buildSlots(active, visible));
+
+  function clearMotion() {
+    if (animTimer !== null) {
+      clearTimeout(animTimer);
+      animTimer = null;
+    }
+    if (raf1) {
+      cancelAnimationFrame(raf1);
+      raf1 = 0;
+    }
+    if (raf2) {
+      cancelAnimationFrame(raf2);
+      raf2 = 0;
+    }
   }
 
   $effect(() => {
-    if (s.rpc_addr !== lastRpc) {
-      lastRpc = s.rpc_addr;
-      known = new Set();
-    }
-    const next = new Set(pack.map((i) => i.key));
-    const t = setTimeout(() => {
-      known = next;
-    }, 400);
-    return () => clearTimeout(t);
+    const curr = baseSlots;
+    const rpc = s.rpc_addr;
+    const step = tilePx + connPx;
+
+    untrack(() => {
+      if (rpc !== lastRpc) {
+        clearMotion();
+        lastRpc = rpc;
+        departing = [];
+        trackOffset = 0;
+        trackAnimating = false;
+        prevVisibleSlots = curr;
+        return;
+      }
+
+      const prevLast = prevVisibleSlots[prevVisibleSlots.length - 1];
+      const currLast = curr[curr.length - 1];
+      const reduced =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+      // Only glide when the viewport size stayed constant and 1..3 new real blocks entered at the right.
+      if (
+        !reduced &&
+        prevVisibleSlots.length === curr.length &&
+        prevLast &&
+        currLast &&
+        !prevLast.empty &&
+        !currLast.empty &&
+        prevLast.key !== currLast.key
+      ) {
+        const prevIdxInCurr = curr.findIndex((slot) => slot.key === prevLast.key);
+        const added = prevIdxInCurr >= 0 ? curr.length - 1 - prevIdxInCurr : 0;
+
+        if (added > 0 && added <= 3) {
+          clearMotion();
+          const evicted = prevVisibleSlots.slice(0, added).map((slot, idx) =>
+            slot.empty ? { empty: true as const, key: `dep-empty:${Date.now()}:${idx}` } : slot,
+          );
+          departing = evicted;
+          trackAnimating = false;
+          trackOffset = added * step;
+
+          raf1 = requestAnimationFrame(() => {
+            raf2 = requestAnimationFrame(() => {
+              trackAnimating = true;
+              trackOffset = 0;
+              animTimer = setTimeout(() => {
+                trackAnimating = false;
+                departing = [];
+                animTimer = null;
+              }, 440);
+            });
+          });
+        }
+      }
+
+      prevVisibleSlots = curr;
+    });
   });
+
+  $effect(() => () => clearMotion());
+
+  const renderSlots = $derived([...departing, ...baseSlots]);
+  const isExiting = $derived(departing.length > 0);
 </script>
 
 <article
-  class="blocks-card panel flex min-w-0 flex-col overflow-hidden px-5 py-2.5 sm:px-6"
-  style="--cube:{cubePx}px; --gap:{GAP}px; --peek:{PEEK}"
+  class="blocks-card panel flex min-w-0 flex-col overflow-hidden px-5 py-3.5 sm:px-6"
+  style="--tile:{tilePx}px; --conn:{connPx}px;"
 >
-  <div class="mb-0.5 flex shrink-0 items-center justify-between gap-3">
-    <h2 class="flex items-center gap-2 text-[0.9625rem] font-medium text-cream">
-      <Icon name="cube" class="h-[1.1rem] w-[1.1rem] text-muted" />
-      Latest Blocks
-    </h2>
-    <span class="flex items-center gap-2 text-[0.825rem] font-medium tracking-wide text-muted uppercase">
-      <Light
-        class="!h-[0.55rem] !w-[0.55rem]"
-        health={waiting ? (s.health === "dead" ? "dead" : "heal") : "good"}
-      />
-      {waiting ? "Waiting" : "Live"}
-    </span>
+  <div class="mb-2 flex shrink-0 items-center justify-between gap-3">
+    <div class="flex min-w-0 items-center gap-2.5">
+      <h2 class="flex items-center gap-2 text-[0.9625rem] font-medium text-cream">
+        <Icon name="cube" class="h-[1.1rem] w-[1.1rem] text-muted" />
+        Latest Blocks
+      </h2>
+      {#if tipHeight !== null}
+        <span class="tip-chip font-mono">#{fmt(tipHeight)}</span>
+      {/if}
+    </div>
+    <div class="flex items-center gap-3">
+      <span class="hidden text-[0.78rem] text-faint md:inline">Click any block to inspect</span>
+      <span class="flex items-center gap-2 text-[0.825rem] font-medium tracking-wide text-muted uppercase">
+        <Light
+          class="!h-[0.55rem] !w-[0.55rem]"
+          health={waiting ? (s.health === "dead" ? "dead" : "heal") : "good"}
+        />
+        {waiting ? "Waiting" : "Live"}
+      </span>
+    </div>
   </div>
 
-  <ol class="block-stage" bind:this={stage}>
-    {#each slotsList as slot, i (slot.key)}
-      <li
-        class="block-slot {i === 0 ? 'is-leaving' : ''} {i === 1 ? 'is-fading' : ''}"
-        animate:roll
-        out:drop
-      >
-        {#if slot.empty}
-          <BlockCube empty leaving={i === 0} flow={pack.length === 0 && i === slotsList.length - 1} />
-        {:else}
-          {#if slot.key === newestKey}
-            <span class="newest-tag">Newest</span>
+  <div class="block-viewport {isExiting ? 'has-fade' : ''}" bind:this={viewport}>
+    <ol
+      class="block-track {trackAnimating ? 'is-sliding' : ''}"
+      style="transform: translate3d({trackOffset}px, 0, 0);"
+    >
+      {#each renderSlots as slot, i (slot.key)}
+        <li class="block-entry">
+          {#if i > 0}
+            <span class="chain-link {!slot.empty && slot.key === newestKey ? 'is-tip-link' : ''}" aria-hidden="true">
+              <span class="chain-dot"></span>
+            </span>
           {/if}
-          <button
-            type="button"
-            class="cube-btn"
-            aria-label={`Inspect block ${slot.item.end}`}
-            onclick={() => inspectHeight(slot.item.end)}
-          >
-            <BlockCube
-              item={slot.item}
-              leaving={i === 0}
-              newest={slot.key === newestKey}
-              flow={slot.key === newestKey}
-              fresh={i > 0 && !known.has(slot.item.key)}
-              jump={slot.item.jump ?? 0}
-            />
-          </button>
-        {/if}
-      </li>
-    {/each}
-  </ol>
-  <div class="blocks-lift" aria-hidden="true">
-    <div class="flow-arrow">
-      <svg viewBox="0 0 120 16" preserveAspectRatio="none" fill="none">
-        <path d="M118 8H4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-        <path d="M11 2 3 8l8 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
-      </svg>
-    </div>
+          <div class="block-slot">
+            {#if slot.empty}
+              <BlockCube empty flow={active.length === 0 && i === renderSlots.length - 1} />
+            {:else}
+              <button
+                type="button"
+                class="cube-btn"
+                aria-label={`Inspect block ${slot.item.end}`}
+                aria-pressed={selectedHeight === slot.item.end}
+                onclick={() => inspectHeight(slot.item.end)}
+              >
+                <BlockCube
+                  item={slot.item}
+                  newest={slot.key === newestKey}
+                  selected={selectedHeight === slot.item.end}
+                  flow={slot.key === newestKey}
+                  jump={slot.item.jump ?? 0}
+                />
+              </button>
+            {/if}
+          </div>
+        </li>
+      {/each}
+    </ol>
   </div>
 
   {#if selectedHeight !== null}
@@ -282,7 +386,96 @@
 </article>
 
 <style>
+  .blocks-card {
+    flex: 0 0 auto;
+  }
+  .tip-chip {
+    border: 1px solid rgb(247 147 26 / 0.28);
+    border-radius: 999px;
+    padding: 0.1rem 0.55rem;
+    font-size: 0.78rem;
+    color: var(--color-orange);
+    background: rgb(247 147 26 / 0.08);
+  }
+  .block-viewport {
+    position: relative;
+    width: 100%;
+    height: calc(var(--tile) + 28px);
+    overflow: hidden;
+    contain: layout paint;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 10px 10px 16px 0;
+    box-sizing: border-box;
+  }
+  .block-viewport.has-fade {
+    mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.85) 28px, #000 56px, #000 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.85) 28px, #000 56px, #000 100%);
+  }
+  .block-track {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    will-change: transform;
+  }
+  .block-track.is-sliding {
+    transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .block-entry {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+  }
+  .chain-link {
+    position: relative;
+    display: flex;
+    flex: 0 0 auto;
+    width: var(--conn);
+    height: 14px;
+    align-items: center;
+    justify-content: center;
+  }
+  .chain-link::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    top: 50%;
+    height: 1px;
+    background: linear-gradient(90deg, rgb(240 230 208 / 0.12), rgb(240 230 208 / 0.24), rgb(240 230 208 / 0.12));
+  }
+  .chain-link.is-tip-link::before {
+    background: linear-gradient(90deg, rgb(240 230 208 / 0.2), rgb(247 147 26 / 0.65));
+  }
+  .chain-dot {
+    position: relative;
+    z-index: 1;
+    width: 4px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgb(240 230 208 / 0.35);
+  }
+  .chain-link.is-tip-link .chain-dot {
+    background: var(--color-orange);
+    box-shadow: 0 0 6px rgb(247 147 26 / 0.65);
+  }
+  .block-slot {
+    position: relative;
+    display: flex;
+    flex: 0 0 auto;
+    width: var(--tile);
+    align-items: center;
+    justify-content: center;
+  }
   .cube-btn {
+    display: block;
+    width: 100%;
     padding: 0;
     border: 0;
     background: transparent;
@@ -292,10 +485,10 @@
   .cube-btn:focus-visible {
     outline: 2px solid var(--color-orange);
     outline-offset: 4px;
-    border-radius: 6px;
+    border-radius: 4px;
   }
   .inspector {
-    margin-top: 0.5rem;
+    margin-top: 0.45rem;
     padding-top: 0.85rem;
     border-top: 1px solid var(--color-line);
   }
@@ -328,90 +521,9 @@
   .insp-grid dd {
     color: var(--color-cream);
   }
-  .blocks-card {
-    flex: 0 0 auto;
-  }
-  .block-stage {
-    display: flex;
-    flex: 0 0 auto;
-    height: calc(var(--cube) + 0.9rem);
-    /* Room above the blocks for the "Newest" label. */
-    margin-top: calc(var(--cube) * 0.1 + 1.55rem);
-    align-items: flex-start;
-    justify-content: flex-start;
-    gap: var(--gap);
-    overflow: visible;
-  }
-  /* Below the floor shadows: a fixed arrow under the newest slot. */
-  .blocks-lift {
-    display: flex;
-    flex: 0 0 auto;
-    justify-content: flex-end;
-    padding: 2.15rem 0 0.7rem;
-  }
-  .flow-arrow {
-    display: flex;
-    width: var(--cube);
-    /* Skip the cube's depth side so the arrow centers under the front face. */
-    padding-right: clamp(10px, calc(var(--cube) * 0.08), 16px);
-    justify-content: center;
-    color: rgb(247 147 26 / 0.75);
-  }
-  .flow-arrow svg {
-    width: 62%;
-    height: 0.9rem;
-  }
-  .block-slot {
-    position: relative;
-    display: flex;
-    flex: 0 0 auto;
-    align-items: center;
-    justify-content: center;
-  }
-  .block-slot :global(.iso) {
-    width: var(--cube);
-  }
-  .block-slot {
-    transition: opacity 0.65s ease;
-  }
-  /* Half block on the far left: only its right half shows, fading into the card. */
-  .block-slot.is-leaving {
-    width: calc(var(--cube) * var(--peek));
-    justify-content: flex-end;
-    overflow: hidden;
-    opacity: 0.55;
-    mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.35) 35%, #000 100%);
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.35) 35%, #000 100%);
-    pointer-events: none;
-  }
-  .block-slot.is-leaving :global(.iso) {
-    flex-shrink: 0;
-    width: var(--cube);
-  }
-  .newest-tag {
-    position: absolute;
-    bottom: calc(100% + 0.65rem);
-    /* Centered over the whole block, including its 3D side. */
-    left: 0;
-    right: 0;
-    z-index: 4;
-    text-align: center;
-    font-size: 0.8rem;
-    font-weight: 600;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: #fff;
-    pointer-events: none;
-    animation: tag-in 0.4s ease-out;
-  }
-  @keyframes tag-in {
-    from {
-      opacity: 0;
-      transform: translateY(4px);
+  @media (prefers-reduced-motion: reduce) {
+    .block-track.is-sliding {
+      transition: none;
     }
-  }
-  /* Next block in is part-way through the same fade. */
-  .block-slot.is-fading {
-    opacity: 0.82;
   }
 </style>

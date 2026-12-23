@@ -1,22 +1,21 @@
 <script lang="ts">
+  import { fmt } from "./format";
   import type { FeedItem } from "./types";
 
   let {
     item = null,
     newest = false,
-    fresh = false,
+    selected = false,
     empty = false,
-    leaving = false,
     flow = false,
     jump = 0,
   }: {
     item?: FeedItem | null;
     newest?: boolean;
-    fresh?: boolean;
+    selected?: boolean;
     empty?: boolean;
-    leaving?: boolean;
     flow?: boolean;
-    /** Blocks the tip moved since the previous tile (first sync): a small "+N" on the tile when more than 1. */
+    /** Blocks the tip moved since the previous tile (first sync): a small "+N" pill when more than 1. */
     jump?: number;
   } = $props();
 
@@ -24,9 +23,9 @@
 </script>
 
 <div
-  class="iso {newest ? 'is-new' : ''} {chunk && !newest ? 'is-chunk' : ''} {empty
+  class="iso {newest ? 'is-new' : ''} {selected ? 'is-selected' : ''} {chunk && !newest ? 'is-chunk' : ''} {empty
     ? 'is-empty'
-    : ''} {leaving ? 'is-leaving' : ''} {fresh ? 'tile-enter' : ''}"
+    : ''}"
   aria-hidden={empty}
 >
   <div class="iso-cube">
@@ -34,14 +33,31 @@
     <div class="iso-face iso-right"></div>
     <div class="iso-face iso-front">
       {#if item && !empty}
+        <span class="iso-kind {newest ? 'is-tip' : ''}">
+          {#if newest}
+            Tip
+          {:else if chunk}
+            Sync
+          {:else}
+            Block
+          {/if}
+        </span>
+
         {#if chunk}
-          <span>{item.start}</span>
-          <span class="iso-dash">–</span>
-          <span>{item.end}</span>
+          <span class="iso-range">
+            <span>{fmt(item.start)}</span>
+            <span class="iso-dash">–</span>
+            <span>{fmt(item.end)}</span>
+          </span>
         {:else}
-          <span>{item.label}</span>
+          <span class="iso-height">{fmt(item.end)}</span>
         {/if}
-        {#if jump > 1}<small class="iso-jump" title="The tip moved by {jump} blocks since the last tile">+{jump}</small>{/if}
+
+        {#if jump > 1}
+          <small class="iso-jump" title="The tip moved by {jump} blocks since the last tile">+{fmt(jump)}</small>
+        {:else if selected}
+          <small class="iso-meta">Open</small>
+        {/if}
       {/if}
     </div>
     {#if flow}
@@ -64,22 +80,64 @@
 </div>
 
 <style>
-  /* "+N": the tip moved by N blocks between two polls (shown during the first sync, one tile per poll). */
+  .iso-kind {
+    font-size: 0.62rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--color-faint);
+    line-height: 1;
+  }
+  .iso-kind.is-tip {
+    border-radius: 999px;
+    padding: 0.14rem 0.48rem;
+    background: rgb(26 18 8 / 0.18);
+    color: var(--color-cube-ink);
+  }
+  .iso-height {
+    font-size: clamp(0.76rem, 1.05vw, 0.96rem);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.15;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .iso-range {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    font-size: clamp(0.66rem, 0.85vw, 0.78rem);
+    font-weight: 600;
+    line-height: 1.05;
+  }
   .iso-jump {
-    margin-top: 0.3em;
     border: 1px solid rgb(247 147 26 / 0.45);
     border-radius: 999px;
-    padding: 0.05em 0.55em;
-    font-size: 0.62em;
+    padding: 0.06rem 0.45rem;
+    font-size: 0.62rem;
     font-weight: 600;
-    letter-spacing: 0.04em;
-    line-height: 1.35;
+    letter-spacing: 0.03em;
+    line-height: 1.25;
     color: var(--color-orange);
-    background: rgb(247 147 26 / 0.1);
+    background: rgb(247 147 26 / 0.12);
   }
   :global(.iso.is-new) .iso-jump {
-    border-color: rgb(255 255 255 / 0.55);
-    color: #fff;
-    background: rgb(0 0 0 / 0.18);
+    border-color: rgb(26 18 8 / 0.35);
+    color: var(--color-cube-ink);
+    background: rgb(255 255 255 / 0.25);
+  }
+  .iso-meta {
+    font-size: 0.6rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--color-orange);
+    opacity: 0.9;
+  }
+  :global(.iso.is-new) .iso-meta {
+    color: var(--color-cube-ink);
+    opacity: 0.8;
   }
 </style>
