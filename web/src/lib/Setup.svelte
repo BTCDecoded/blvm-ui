@@ -35,6 +35,7 @@
   const rerun = $derived(s.setup_done !== false); // opened on purpose, not by a fresh install
   const external = $derived(!!s.managed?.agent.external); // Umbrel bundle: mode and data root are fixed
   const modeLocked = $derived(!!saved.env_locked?.includes("mode"));
+  const dataRootLocked = $derived(!!saved.env_locked?.includes("data_root"));
   const skipMarksDone = $derived(external || modeLocked);
   const canManage = $derived(!!s.bundle_available || s.mode === "managed");
   const freeBytes = $derived((s.managed?.free_bytes || s.disk_free_bytes) ?? 0);
@@ -370,7 +371,7 @@
             network: w.network ?? undefined,
             assume_valid: assumeValid,
             ...(pruneKeep !== undefined ? { prune_keep_blocks: pruneKeep } : {}),
-            ...(w.dataRoot.trim() && !external ? { data_root: w.dataRoot.trim() } : {}),
+            ...(w.dataRoot.trim() && !external && !dataRootLocked ? { data_root: w.dataRoot.trim() } : {}),
           }
         : { rpc: w.rpc.trim() }),
       start: managed ? w.start : false,
@@ -749,17 +750,32 @@
       {:else if cur === "storage"}
         <h3 class="step-title" tabindex="-1">Storage and options</h3>
         <div class="rpc">
-          <label class="ui-label" for="setup-root">Data location</label>
+          <div class="flex items-center justify-between gap-2">
+            <label class="ui-label" for="setup-root">Data location</label>
+            {#if dataRootLocked}
+              <span class="ui-chip mb-1.5">Set by service</span>
+            {/if}
+          </div>
           <input
             id="setup-root"
-            class="ui-input w-full font-mono"
+            class="ui-input w-full font-mono {dataRootLocked ? 'opacity-70 cursor-not-allowed' : ''}"
             bind:value={w.dataRoot}
+            readonly={dataRootLocked}
+            disabled={dataRootLocked}
             placeholder={/Mac/i.test(navigator.platform) ? "~/Library/Application Support/blvm" : "~/.local/share/blvm"}
             spellcheck="false"
             autocomplete="off"
           />
           <p class="ui-note mt-2">
-            Leave empty for the default. {freeBytes > 0 ? `${fmtBytes(freeBytes)} free on the disk the console runs from.` : ""}
+            {#if dataRootLocked}
+              Pinned by <code class="font-mono text-cream/80">BLVM_UI_DATA_ROOT</code>.
+              {freeBytes > 0 ? `${fmtBytes(freeBytes)} free on this disk.` : ""}
+              To use another drive (for example <code class="font-mono text-cream/80">/mnt/data</code>), override
+              <code class="font-mono text-cream/80">BLVM_UI_DATA_ROOT</code> and
+              <code class="font-mono text-cream/80">ReadWritePaths</code> in systemd and restart the service.
+            {:else}
+              Leave empty for the default. {freeBytes > 0 ? `${fmtBytes(freeBytes)} free on the disk the console runs from.` : ""}
+            {/if}
           </p>
           {#if tooSmall}
             <p class="ui-warn mt-2 text-[0.95rem]">

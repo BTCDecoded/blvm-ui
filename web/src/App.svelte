@@ -164,7 +164,7 @@
     </aside>
     {/if}
 
-    <main class="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
+    <main class="app-main flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-6 sm:py-5">
       {#if ui.hostError}
         <p class="ui-note ui-bad mb-4 max-w-3xl" role="alert">{ui.hostError}</p>
       {/if}
@@ -204,6 +204,10 @@
 </div>
 
 <style>
+  /* Reserve the scrollbar gutter so opening drawers or switching pages never shifts layout width. */
+  .app-main {
+    scrollbar-gutter: stable;
+  }
   .boot {
     margin: auto;
     display: flex;

@@ -17,6 +17,9 @@ StateDirectoryMode=0750
 Environment=BLVM_UI_LISTEN=127.0.0.1:3849
 Environment=BLVM_UI_MODE=managed
 Environment=BLVM_UI_STATE_DIR=/var/lib/blvm-ui
+# To store chain data on another mount (e.g. /mnt/data/blvm-ui), create a systemd drop-in:
+#   sudo systemctl edit blvm-ui.service
+# and set Environment=BLVM_UI_DATA_ROOT=/mnt/data/blvm-ui plus ReadWritePaths=/mnt/data/blvm-ui.
 Environment=BLVM_UI_DATA_ROOT=/var/lib/blvm-ui
 EnvironmentFile=-/etc/blvm-ui.env
 ExecStart=/usr/local/bin/blvm-ui-next

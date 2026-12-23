@@ -256,9 +256,19 @@
               {:else}
                 <div><dt>Networks</dt><dd>No data yet</dd></div>
               {/each}
-              <div><dt>Free disk</dt><dd>{fmtBytes(s.managed.free_bytes)}</dd></div>
+              <div>
+                <dt>Free disk</dt>
+                <dd class={s.managed.free_bytes > 0 && s.managed.free_bytes < 20 * 1024 ** 3 ? "ui-warn" : ""}>
+                  {fmtBytes(s.managed.free_bytes)}
+                </dd>
+              </div>
               <div><dt>Data folder</dt><dd class="font-mono text-[0.9rem]" title={s.managed.data_root}>{s.managed.data_root}</dd></div>
             </dl>
+            {#if s.managed.free_bytes > 0 && s.managed.free_bytes < 20 * 1024 ** 3}
+              <p class="ui-warn mt-3 text-[0.88rem]">
+                Low free space on this volume. Move <code class="font-mono">BLVM_UI_DATA_ROOT</code> to a larger drive before syncing so Phase 3 UTXO export has room to finish.
+              </p>
+            {/if}
             <p class="ui-note mt-auto pt-4">
               Switching networks keeps each one's data on disk. This console only deletes a network's data when you ask
               it to, to take a pruned node back to a full one.
