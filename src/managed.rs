@@ -1180,7 +1180,7 @@ fn valid_assume_valid_per_network(v: &str) -> bool {
 const ASSUME_VALID_MSG: &str = "must be \"default\", \"off\" or a block height.";
 
 /// Shown when block pruning is switched on (or lowered) for a network whose chain data already exists.
-const PRUNE_CONVERT_WARNING: &str = "The node converts the existing store on its next start: it deletes old blocks one by one from the start of the chain and does not answer meanwhile. Minutes on Testnet4, possibly hours on mainnet.";
+const PRUNE_CONVERT_WARNING: &str = "The node restarts and converts the existing store: it deletes old blocks one by one from the start of the chain and does not answer meanwhile. Minutes on Testnet4, possibly hours on mainnet.";
 /// Sent when the number of kept blocks is raised.
 const PRUNE_RAISE_NOTE: &str = "Blocks the node has already deleted do not come back. Only the blocks that arrive from now on are kept.";
 
@@ -3234,7 +3234,7 @@ mod tests {
         let (code, v) = patch_settings(&f.state, &json!({"prune_by_network":{"regtest":10_000}})).await;
         assert_eq!(code, 200, "{v}");
         let w = v["warning"].as_str().unwrap();
-        assert!(w.starts_with("The node converts the existing store on its next start"), "{w}");
+        assert!(w.starts_with("The node restarts and converts the existing store"), "{w}");
         assert!(w.contains("does not answer meanwhile") && w.contains("Minutes on Testnet4, possibly hours on mainnet."), "{w}");
         assert!(v.get("note").is_none());
         assert_eq!(settings::load_console(&f.dir.join("state")).prune_for("regtest"), Some(10_000), "saved all the same");

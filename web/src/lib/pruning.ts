@@ -38,9 +38,10 @@ export function keepMax(net: NetworkInfo, snap: Snapshot): { max: number; live: 
 
 /** Rough disk use of the newest `n` blocks: `n` times the average block size of a full chain (full size / height).
  *  `null` when the network has no size or height figure. Approximate by nature (recent blocks are larger). */
-export function keepBytes(net: NetworkInfo, n: number): number | null {
-  if (!net.diskBytes || net.knownHeight <= 0 || !Number.isFinite(n) || n <= 0) return null;
-  return Math.min(net.diskBytes, Math.round((n * net.diskBytes) / net.knownHeight));
+export function keepBytes(net: NetworkInfo, n: number, usedBytes = 0): number | null {
+  const full = usedBytes > 0 ? usedBytes : net.diskBytes;
+  if (!full || net.knownHeight <= 0 || !Number.isFinite(n) || n <= 0) return null;
+  return Math.min(full, Math.round((n * full) / net.knownHeight));
 }
 
 /** What a pruned node needs besides the blocks it keeps: the UTXO set, the block index and the other indexes.
@@ -64,8 +65,8 @@ export function neededWords(net: NetworkInfo, choice: StorageChoice, n: number |
 }
 
 /** "about 8.7 GB", or null when unknown. */
-export function keepSizeWords(net: NetworkInfo, n: number): string | null {
-  const b = keepBytes(net, n);
+export function keepSizeWords(net: NetworkInfo, n: number, usedBytes = 0): string | null {
+  const b = keepBytes(net, n, usedBytes);
   return b === null ? null : `about ${fmtBytes(b)}`;
 }
 

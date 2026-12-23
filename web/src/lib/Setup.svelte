@@ -599,10 +599,10 @@
           cannot serve old history.
         </p>
         {#if net}
-          <PrunePicker {net} bind:choice={w.storage} bind:keep={w.keep} max={pruneKnown.max} live={pruneKnown.live} id="setup-prune" />
+          <PrunePicker {net} bind:choice={w.storage} bind:keep={w.keep} max={pruneKnown.max} live={pruneKnown.live} usedBytes={s.managed?.networks.find((n) => n.id === w.network)?.bytes ?? 0} id="setup-prune" />
           {#if convertWarn}
             <p class="ui-warn mt-3 text-[0.95rem]" role="note">
-              {net.label} already has chain data. The node converts it on its next start: it deletes the old blocks one
+              {net.label} already has chain data. The node restarts and converts it: it deletes the old blocks one
               by one and does not answer meanwhile (minutes on Testnet4, possibly hours on mainnet).
             </p>
           {:else if wipeNeeded}
@@ -864,7 +864,7 @@
         </dl>
         {#if (external || w.mode === "managed") && convertWarn}
           <p class="ui-warn mt-3 text-[0.95rem]" role="note">
-            The node converts the existing {net?.label} store on its next start: it deletes old blocks one by one and does
+            The node restarts and converts the existing {net?.label} store: it deletes old blocks one by one and does
             not answer meanwhile.
           </p>
         {/if}

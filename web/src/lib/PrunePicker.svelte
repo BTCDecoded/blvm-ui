@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fmt } from "./format";
   import HeightSlider from "./HeightSlider.svelte";
-  import { diskWords, type NetworkInfo } from "./networks";
+  import { diskWords, fmtBytes, type NetworkInfo } from "./networks";
   import { keepSizeWords, PRUNE_MAX, PRUNE_MIN, PRUNE_STEP, validKeep, type StorageChoice } from "./pruning";
 
   // "Keep every block" or "keep only the newest N", shared by the setup wizard and the Settings Pruning card.
@@ -13,6 +13,7 @@
     keep = $bindable<number | null>(10_000),
     max,
     live = false,
+    usedBytes = 0,
     id = "prune",
   }: {
     net: NetworkInfo;
@@ -21,18 +22,23 @@
     /** The chain height the page knows for this network. */
     max: number;
     live?: boolean;
+    /** Measured chain folder size, when this network already has data on disk. */
+    usedBytes?: number;
     id?: string;
   } = $props();
 
   const pick = (c: StorageChoice) => (choice = c);
-  const size = $derived(validKeep(keep) ? keepSizeWords(net, keep) : null);
+  const size = $derived(validKeep(keep) ? keepSizeWords(net, keep, usedBytes) : null);
+  const fullDisk = $derived(
+    usedBytes > 0 ? `currently uses ${fmtBytes(usedBytes)}` : `needs ${diskWords(net)}`,
+  );
 </script>
 
 <div class="choices" role="group" aria-label="Blocks to keep on {net.label}">
   <button type="button" aria-pressed={choice === "full"} class="choice {choice === 'full' ? 'is-on' : ''}" onclick={() => pick("full")}>
     <span class="choice-name">Keep every block (full node)</span>
     <span class="choice-text">
-      {net.label} needs {diskWords(net)}. Can give any block, old or new, to other nodes.
+      {net.label} {fullDisk}. Can give any block, old or new, to other nodes.
     </span>
   </button>
   <button type="button" aria-pressed={choice === "pruned"} class="choice {choice === 'pruned' ? 'is-on' : ''}" onclick={() => pick("pruned")}>
