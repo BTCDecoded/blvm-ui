@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { callSetting, getSettings, patchSettings } from "./api";
   import Confirm from "./Confirm.svelte";
+  import { fmt } from "./format";
   import Icon from "./Icon.svelte";
   import Light from "./Light.svelte";
   import { chainLabel, examplePeerAddr } from "./networks";
@@ -18,6 +19,11 @@
     "0": "permanently",
   };
 
+  function banSummary(addr: string, secsStr: string): string {
+    if (secsStr === "0") return `${addr} blocked permanently.`;
+    return `${addr} blocked for ${BAN_LABELS[secsStr] ?? `${secsStr} seconds`}.`;
+  }
+
   let addPeer = $state("");
   let addMode = $state<"onetry" | "add">("onetry");
   let removePeer = $state("");
@@ -25,12 +31,18 @@
   let banAddr = $state("");
   let banSecs = $state("86400");
   let addMsg = $state("");
+  let addErr = $state("");
   let banMsg = $state("");
+  let banErr = $state("");
   let tableMsg = $state("");
+  let tableErr = $state("");
   let netMsg = $state("");
   let netBusy = $state(false);
+  let addBusy = $state(false);
+  let banBusy = $state(false);
   let pendingBlock = $state<string | null>(null);
   let blockConfirmOpen = $state(false);
+  let clearBansConfirmOpen = $state(false);
 
   onMount(async () => {
     try {
@@ -62,7 +74,10 @@
   async function onAddPeer(e: Event) {
     e.preventDefault();
     const addr = addPeer.trim();
-    if (!addr) return;
+    if (!addr || addBusy) return;
+    addBusy = true;
+    addMsg = "";
+    addErr = "";
     try {
       await callSetting("addnode", [addr, addMode]);
       addPeer = "";
@@ -80,13 +95,18 @@
         addMsg = `Trying ${addr}.`;
       }
     } catch (err) {
-      addMsg = errText(err);
+      addErr = errText(err);
+    } finally {
+      addBusy = false;
     }
   }
 
   async function onRemovePeer(addr: string) {
     const gone = addr.trim();
-    if (!gone) return;
+    if (!gone || addBusy) return;
+    addBusy = true;
+    addMsg = "";
+    addErr = "";
     try {
       await callSetting("addnode", [gone, "remove"]);
       try {
@@ -100,30 +120,44 @@
       addMsg = `Removed ${gone}.`;
       if (removePeer.trim() === gone) removePeer = "";
     } catch (err) {
-      addMsg = errText(err);
+      addErr = errText(err);
+    } finally {
+      addBusy = false;
     }
   }
 
   async function onBan(e: Event) {
     e.preventDefault();
     const addr = banAddr.trim();
-    if (!addr) return;
+    if (!addr || banBusy) return;
+    banBusy = true;
+    banMsg = "";
+    banErr = "";
     try {
       const secs = Number(banSecs);
       await callSetting("setban", [addr, "add", secs]);
       banAddr = "";
-      banMsg = secs === 0 ? `${addr} blocked permanently.` : `${addr} blocked for ${secs} seconds.`;
+      banMsg = banSummary(addr, banSecs);
     } catch (err) {
-      banMsg = errText(err);
+      banErr = errText(err);
+    } finally {
+      banBusy = false;
     }
   }
 
   async function clearBans() {
+    clearBansConfirmOpen = false;
+    if (banBusy) return;
+    banBusy = true;
+    banMsg = "";
+    banErr = "";
     try {
       await callSetting("clearbanned", []);
       banMsg = "All bans cleared.";
     } catch (err) {
-      banMsg = errText(err);
+      banErr = errText(err);
+    } finally {
+      banBusy = false;
     }
   }
 
@@ -141,6 +175,13 @@
 
   async function peerAct(act: "disconnect" | "block" | "unban", addr: string) {
     if (!online) return;
+    if (act === "unban") {
+      banMsg = "";
+      banErr = "";
+    } else {
+      tableMsg = "";
+      tableErr = "";
+    }
     try {
       if (act === "disconnect") {
         await callSetting("disconnectnode", [addr]);
@@ -148,14 +189,14 @@
       } else if (act === "block") {
         const secs = Number(banSecs);
         await callSetting("setban", [addr, "add", secs]);
-        tableMsg = secs === 0 ? `${addr} blocked permanently.` : `${addr} blocked for ${secs} seconds.`;
+        tableMsg = banSummary(addr, banSecs);
       } else {
         await callSetting("setban", [addr, "remove"]);
         banMsg = `Unbanned ${addr}.`;
       }
     } catch (err) {
-      if (act === "unban") banMsg = errText(err);
-      else tableMsg = errText(err);
+      if (act === "unban") banErr = errText(err);
+      else tableErr = errText(err);
     }
   }
 
@@ -237,11 +278,15 @@
             spellcheck="false"
             autocomplete="off"
           />
-          <button type="submit" class="ui-btn" disabled={!online || !addPeer.trim()}>Add Peer</button>
+          <button type="submit" class="ui-btn" disabled={!online || addBusy || !addPeer.trim()}>Add Peer</button>
         </div>
-        <div class="mt-3 flex flex-wrap gap-3">
-          <label class="ui-note"><input type="radio" bind:group={addMode} value="onetry" /> One try</label>
-          <label class="ui-note"><input type="radio" bind:group={addMode} value="add" /> Persistent</label>
+        <div class="mt-3 flex flex-wrap gap-4">
+          <label class="flex cursor-pointer items-center gap-1.5 text-sm text-muted">
+            <input type="radio" bind:group={addMode} value="onetry" /> One try
+          </label>
+          <label class="flex cursor-pointer items-center gap-1.5 text-sm text-muted">
+            <input type="radio" bind:group={addMode} value="add" /> Persistent
+          </label>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
           <input
@@ -254,7 +299,7 @@
           <button
             type="button"
             class="ui-btn-ghost"
-            disabled={!online || !removePeer.trim()}
+            disabled={!online || addBusy || !removePeer.trim()}
             onclick={() => onRemovePeer(removePeer)}>Remove</button
           >
         </div>
@@ -263,21 +308,35 @@
             {#each savedPeers as addr (addr)}
               <li>
                 <span class="font-mono text-[0.82rem]">{addr}</span>
-                <button type="button" class="ui-btn-ghost text-xs" disabled={!online} onclick={() => onRemovePeer(addr)}>
+                <button
+                  type="button"
+                  class="ui-btn-ghost text-xs"
+                  disabled={!online || addBusy}
+                  onclick={() => onRemovePeer(addr)}
+                >
                   Remove
                 </button>
               </li>
             {/each}
           </ul>
         {/if}
-        <p class="ui-note mt-3 min-h-[1.35rem]">{addMsg || (online ? "" : "Node must be online to add peers.")}</p>
+        {#if addErr}
+          <p class="ui-note ui-bad mt-3 min-h-[1.35rem]" role="alert">{addErr}</p>
+        {:else}
+          <p class="ui-note mt-3 min-h-[1.35rem]">{addMsg || (online ? "" : "Node must be online to add peers.")}</p>
+        {/if}
       </form>
     </article>
 
     <article class="panel ui-card">
       <div class="ui-head">
         <h2 class="ui-title"><Icon name="shield" class="h-5 w-5 text-muted" /> Block Address</h2>
-        <button type="button" class="ui-btn-ghost is-danger" disabled={!online || !s.banned?.length} onclick={clearBans}>
+        <button
+          type="button"
+          class="ui-btn-ghost is-danger"
+          disabled={!online || banBusy || !s.banned?.length}
+          onclick={() => (clearBansConfirmOpen = true)}
+        >
           Clear All Bans
         </button>
       </div>
@@ -293,7 +352,7 @@
             spellcheck="false"
             autocomplete="off"
           />
-          <button type="submit" class="ui-btn" disabled={!online || !banAddr.trim()}>Block</button>
+          <button type="submit" class="ui-btn" disabled={!online || banBusy || !banAddr.trim()}>Block</button>
         </div>
         <label class="ui-label mt-3" for="ban-secs">Ban duration</label>
         <select id="ban-secs" class="ui-input" bind:value={banSecs}>
@@ -302,7 +361,11 @@
           <option value="604800">7 days</option>
           <option value="0">Permanent</option>
         </select>
-        <p class="ui-note mt-3 min-h-[1.35rem]">{banMsg}</p>
+        {#if banErr}
+          <p class="ui-note ui-bad mt-3 min-h-[1.35rem]" role="alert">{banErr}</p>
+        {:else}
+          <p class="ui-note mt-3 min-h-[1.35rem]">{banMsg}</p>
+        {/if}
       </form>
     </article>
   </div>
@@ -334,7 +397,7 @@
                     </span>
                   </td>
                   <td class="text-muted">{p.ping_ms != null ? `${Math.round(p.ping_ms)} ms` : "—"}</td>
-                  <td class="text-muted">{p.synced_blocks != null ? p.synced_blocks : "—"}</td>
+                  <td class="text-muted">{p.synced_blocks != null && p.synced_blocks >= 0 ? fmt(p.synced_blocks) : "—"}</td>
                   <td class="col-agent max-w-[14rem] truncate text-muted" title={`${p.subver || ""} ${p.bytes_sent ?? ""}/${p.bytes_recv ?? ""} ${p.services || ""}`}>{p.subver || "—"}</td>
                   <td>
                     <div class="row-actions">
@@ -348,7 +411,11 @@
           </tbody>
         </table>
       </div>
-      {#if tableMsg}<p class="ui-note mt-3">{tableMsg}</p>{/if}
+      {#if tableErr}
+        <p class="ui-note ui-bad mt-3" role="alert">{tableErr}</p>
+      {:else if tableMsg}
+        <p class="ui-note mt-3">{tableMsg}</p>
+      {/if}
     </article>
 
     <article class="panel ui-card">
@@ -396,6 +463,17 @@
       ? `Block ${pendingBlock ?? "this peer"} permanently?`
       : `Block ${pendingBlock ?? "this peer"} for ${BAN_LABELS[banSecs] ?? `${banSecs} seconds`}?`}
     You can unban it later from Blocked Peers.
+  </p>
+</Confirm>
+
+<Confirm
+  bind:open={clearBansConfirmOpen}
+  title="Clear all blocked peers?"
+  confirmLabel="Clear all bans"
+  onconfirm={clearBans}
+>
+  <p>
+    This removes all {s.banned?.length ?? 0} address{s.banned?.length === 1 ? "" : "es"} from the node's ban list and allows them to reconnect.
   </p>
 </Confirm>
 

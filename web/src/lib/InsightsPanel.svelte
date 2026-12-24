@@ -208,12 +208,14 @@
       </div>
       <div class="bars">
         {#each arrival as v, i}
-          <div class="bar-slot" title={`${fmt(v)} blocks`}>
+          <div class="bar-slot" title={`${fmt(v)} ${v === 1 ? "block" : "blocks"}`}>
             {#if v > 0}<span class="bar-count">{fmtBar(v)}</span>{/if}
-            <b
-              class="bar {i === arrival.length - 1 ? 'bg-orange' : 'bg-orange/45'}"
-              style="height:{Math.max(3, (v / maxBar) * 100)}%"
-            ></b>
+            <div class="bar-track">
+              <b
+                class="bar {i === arrival.length - 1 ? 'bg-orange' : 'bg-orange/45'}"
+                style="height:{Math.max(3, (v / maxBar) * 100)}%"
+              ></b>
+            </div>
           </div>
         {/each}
       </div>
@@ -276,8 +278,10 @@
   }
   .health-list > div {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 0.25rem 0.75rem;
     padding: 0.7rem 0;
     border-top: 1px solid var(--color-line);
   }
@@ -365,6 +369,13 @@
     justify-content: flex-end;
     align-items: center;
     gap: 0.35rem;
+  }
+  .bar-track {
+    display: flex;
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    align-items: flex-end;
   }
   .bar {
     display: block;

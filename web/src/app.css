@@ -29,7 +29,7 @@
   --color-line: rgb(240 230 208 / 0.1);
   --color-cream: #f0e6d0;
   --color-muted: #9a8f7a;
-  --color-faint: #5c5648;
+  --color-faint: #857c6a;
   --color-orange: #f7931a;
   --color-orange-2: #ff9f2e;
   --color-good: #3dcf8e;
@@ -413,6 +413,10 @@ body {
 }
 .ui-input:focus {
   border-color: var(--color-orange);
+}
+select.ui-input option {
+  background-color: var(--color-card);
+  color: var(--color-cream);
 }
 .ui-btn:focus-visible,
 .ui-btn-ghost:focus-visible,
