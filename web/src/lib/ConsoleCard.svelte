@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { diagnosticsDownloadUrl, fetchConsoleRelease, fetchRpcLogin, patchSettings, updateConsole } from "./api";
   import Icon from "./Icon.svelte";
   import { ui } from "./status.svelte";
@@ -13,33 +12,54 @@
   let relErr = $state("");
   let updateMsg = $state("");
   const on = $derived(ui.snap.show_logs === true);
-  let rpcUrl = $state(ui.snap.rpc_addr ? `http://${ui.snap.rpc_addr}` : "");
+  let fetchedUrl = $state("");
+  const rpcUrl = $derived(fetchedUrl || (ui.snap.rpc_addr ? `http://${ui.snap.rpc_addr}` : ""));
   let rpcUser = $state("");
   let rpcPass = $state("");
   let rpcCookie = $state("");
   let revealed = $state(false);
+  let loginLoaded = $state(false);
   let loginErr = $state("");
+  let copied = $state<"url" | "login" | null>(null);
 
   async function loadLogin() {
     loginErr = "";
     try {
       const d = await fetchRpcLogin();
-      rpcUrl = d.url || rpcUrl;
+      fetchedUrl = d.url || "";
       rpcUser = d.user || "";
       rpcPass = d.pass || "";
       rpcCookie = d.cookie || "";
+      loginLoaded = true;
     } catch (e) {
       loginErr = e instanceof Error ? e.message : "Could not read the RPC login.";
     }
   }
 
-  onMount(() => {
+  let lastRpcAddr = "";
+  $effect(() => {
+    const addr = ui.snap.rpc_addr || "";
+    if (addr === lastRpcAddr) return;
+    lastRpcAddr = addr;
     void loadLogin();
   });
 
-  async function copyText(text: string) {
+  async function toggleReveal() {
+    if (revealed) {
+      revealed = false;
+      return;
+    }
+    await loadLogin();
+    revealed = true;
+  }
+
+  async function copyText(text: string, which: "url" | "login") {
     try {
       await navigator.clipboard.writeText(text);
+      copied = which;
+      setTimeout(() => {
+        if (copied === which) copied = null;
+      }, 1500);
     } catch {
       loginErr = "Could not copy.";
     }
@@ -115,27 +135,28 @@
       </div>
       <div>
         <dt>RPC password</dt>
-        <dd class="font-mono">{rpcPass}</dd>
+        <dd class="font-mono">{rpcPass || "—"}</dd>
       </div>
     {/if}
   </dl>
+  {#if revealed && loginLoaded && !rpcUser && !rpcCookie && !loginErr}
+    <p class="ui-note opt-help">No RPC username/password or cookie is configured for this node.</p>
+  {/if}
   <div class="tools">
-    <button type="button" class="ui-btn-ghost" onclick={loadLogin}>Show wallet RPC login</button>
-    <button
-      type="button"
-      class="ui-btn-ghost"
-      onclick={async () => {
-        await loadLogin();
-        revealed = true;
-      }}>Reveal login</button
-    >
-    <button type="button" class="ui-btn-ghost" disabled={!rpcUrl} onclick={() => copyText(rpcUrl)}>Copy URL</button>
-    {#if revealed && rpcPass}
-      <button type="button" class="ui-btn-ghost" onclick={() => copyText(`${rpcUser}:${rpcPass}`)}>Copy login</button>
+    <button type="button" class="ui-btn-ghost" onclick={toggleReveal}>
+      {revealed ? "Hide wallet RPC login" : "Reveal wallet RPC login"}
+    </button>
+    <button type="button" class="ui-btn-ghost" disabled={!rpcUrl} onclick={() => copyText(rpcUrl, "url")}>
+      {copied === "url" ? "Copied URL" : "Copy URL"}
+    </button>
+    {#if revealed && rpcUser && rpcPass}
+      <button type="button" class="ui-btn-ghost" onclick={() => copyText(`${rpcUser}:${rpcPass}`, "login")}>
+        {copied === "login" ? "Copied login" : "Copy login"}
+      </button>
     {/if}
   </div>
   <p class="ui-note opt-help">Point a local wallet at this URL. The password is not on the status or settings pages.</p>
-  {#if loginErr}<p class="ui-note ui-bad">{loginErr}</p>{/if}
+  {#if loginErr}<p class="ui-note ui-bad" role="alert">{loginErr}</p>{/if}
 
   <div class="opt">
     <span>Show the Logs page</span>

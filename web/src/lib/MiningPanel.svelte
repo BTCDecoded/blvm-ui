@@ -5,7 +5,7 @@
   import Icon from "./Icon.svelte";
   import Light from "./Light.svelte";
   import { chainLabel } from "./networks";
-  import { setPage } from "./status.svelte";
+  import { setPage, setSub } from "./status.svelte";
   import type { MiningStatus } from "./types";
 
   let data = $state<MiningStatus | null>(null);
@@ -159,7 +159,14 @@
               </button>
             {/if}
           {:else}
-            <button type="button" class="ui-btn-ghost" onclick={() => setPage("settings")}>
+            <button
+              type="button"
+              class="ui-btn-ghost"
+              onclick={() => {
+                setSub("modules");
+                setPage("settings");
+              }}
+            >
               Install in Settings → Modules
             </button>
           {/if}

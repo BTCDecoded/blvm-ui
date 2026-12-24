@@ -425,6 +425,38 @@ const server = createServer(async (req, res) => {
     const body = req.method === "POST" ? await readBody(req) : undefined;
     if (managed.route(req, res, url, body, json)) return;
     if (p === "/api/status") return json(res, snapshot());
+    if (p === "/api/auth/status") return json(res, { required: false, authenticated: true });
+    if (p === "/api/rpc/login") {
+      const snap = snapshot();
+      return json(res, { ok: true, url: `http://${snap.rpc_addr}`, user: "commons", pass: "mock-rpc-pass", cookie: null });
+    }
+    if (p === "/api/rpc/read") {
+      const method = String(body?.method || "");
+      const allowed = new Set([
+        "help", "getblockchaininfo", "getblockcount", "getblockhash", "getblock", "getblockheader",
+        "getmempoolinfo", "getrawmempool", "getpeerinfo", "getnetworkinfo", "decoderawtransaction",
+        "gettxout", "getpruneinfo", "estimatesmartfee", "getrawtransaction", "validateaddress", "getaddressinfo",
+      ]);
+      if (!allowed.has(method)) return json(res, { ok: false, error: "method not allowed" }, 400);
+      return json(res, { ok: true, result: { method, blocks: state.height, chain: NET_CHAIN[state.net] } });
+    }
+    if (p === "/api/tx") return json(res, { ok: true, result: { txid: body?.txid, confirmations: 6, size: 225, vsize: 141 } });
+    if (p === "/api/tx/decode") return json(res, { ok: true, result: { txid: "0".repeat(64), version: 2, vin: [], vout: [] } });
+    if (p === "/api/tx/out") return json(res, { ok: true, result: { bestblock: "0".repeat(64), confirmations: 6, value: 0.01 } });
+    if (p === "/api/tx/broadcast") {
+      if (body?.confirm !== true) return json(res, { ok: false, error: "Broadcast needs confirm: true." }, 400);
+      return json(res, { ok: true, txid: "0".repeat(64) });
+    }
+    if (p === "/api/chain/invalidate" || p === "/api/chain/reconsider") {
+      if (body?.confirm !== true) return json(res, { ok: false, error: "Action needs confirm: true." }, 400);
+      return json(res, { ok: true, result: null });
+    }
+    if (p === "/api/address") {
+      const addr = String(body?.address || "").trim();
+      if (!addr) return json(res, { ok: false, error: "address is required." }, 400);
+      return json(res, { ok: true, validate: { isvalid: true, address: addr }, info: { balance: 0, tx_count: 0 } });
+    }
+    if (p === "/api/modules/blvm-index/history") return json(res, { ok: true, script: body?.script || "51", result: [] });
     if (p === "/api/connect" || p === "/api/node") return json(res, { ok: true, message: "Mock node.", status: snapshot() });
     if (p === "/api/rpc") return json(res, { ok: true });
     return json(res, { error: "not found" }, 404);

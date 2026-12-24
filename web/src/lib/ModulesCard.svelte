@@ -78,6 +78,7 @@
   const installed = $derived(data?.installed ?? []);
   const installedNames = $derived(new Set(installed.map((i) => i.name)));
   const available = $derived((data?.index ?? []).filter((e) => !installedNames.has(e.name)));
+  const availableRows = $derived(available.map((e) => ({ e, why: moduleReason(e, data) })));
   const entry = (name: string) => data?.index.find((e) => e.name === name);
 
   function askRemove(name: string) {
@@ -120,7 +121,6 @@
   {:else}
     <ul class="ui-list mt-3">
       {#each installed as mod (mod.name)}
-        {@const busy = !!pending[mod.name]}
         <li>
           <div class="min-w-0">
             <p class="name">
@@ -145,10 +145,10 @@
               aria-checked={mod.enabled}
               aria-label={`${mod.enabled ? "Turn off" : "Turn on"} ${moduleTitle(mod.name, entry(mod.name))}`}
               class="ui-switch"
-              disabled={busy}
+              disabled={!!pending[mod.name]}
               onclick={() => act(mod.enabled ? "disable" : "enable", mod.name)}
             ></button>
-            <button type="button" class="ui-btn-ghost is-danger" disabled={busy} onclick={() => askRemove(mod.name)}>Remove</button>
+            <button type="button" class="ui-btn-ghost is-danger" disabled={!!pending[mod.name]} onclick={() => askRemove(mod.name)}>Remove</button>
           </div>
         </li>
       {/each}
@@ -156,13 +156,11 @@
   {/if}
 
   <p class="ui-sub mt-5">Available</p>
-  {#if available.length === 0}
+  {#if availableRows.length === 0}
     <p class="ui-note mt-2">{data ? "Everything in the index is installed." : "Loading…"}</p>
   {:else}
     <ul class="ui-list mt-3">
-      {#each available as e (e.name)}
-        {@const why = moduleReason(e, data)}
-        {@const busy = !!pending[e.name]}
+      {#each availableRows as { e, why } (e.name)}
         <li>
           <div class="min-w-0">
             <p class="name">{moduleTitle(e.name, e)}</p>
@@ -170,8 +168,8 @@
             {#if why}<p class="ui-note ui-warn">{why}</p>{/if}
           </div>
           <div class="row-act">
-            <button type="button" class="ui-btn-ghost" disabled={!!why || busy} onclick={() => act("install", e.name)}>
-              {busy ? "Installing…" : "Install"}
+            <button type="button" class="ui-btn-ghost" disabled={!!why || !!pending[e.name]} onclick={() => act("install", e.name)}>
+              {pending[e.name] ? "Installing…" : "Install"}
             </button>
           </div>
         </li>

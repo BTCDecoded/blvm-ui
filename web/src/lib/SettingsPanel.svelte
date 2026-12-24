@@ -415,12 +415,36 @@
     cursor: default;
   }
   .av-summary {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
     cursor: pointer;
     font-size: 0.95rem;
     color: var(--color-muted);
     list-style: none;
   }
+  .av-summary::-webkit-details-marker {
+    display: none;
+  }
+  .av-summary::before {
+    content: "▸";
+    display: inline-block;
+    font-size: 0.85rem;
+    color: var(--color-faint);
+    transition: transform 0.15s ease;
+  }
+  .av-details[open] > .av-summary::before {
+    transform: rotate(90deg);
+    color: var(--color-orange);
+  }
   .av-summary:hover {
     color: var(--color-cream);
+  }
+  .av-details :global(.panel.ui-card) {
+    border: 0;
+    border-top: 1px solid var(--color-line);
+    border-radius: 0;
+    background: transparent;
+    padding: 1.1rem 0 0;
   }
 </style>

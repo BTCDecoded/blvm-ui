@@ -242,7 +242,7 @@
   {:else if !err}
     <p class="ui-lead">Checking for updates…</p>
   {/if}
-  {#if err}<p class="ui-note ui-bad mt-3">{err}</p>{/if}
+  {#if err}<p class="ui-note ui-bad mt-3" role="alert">{err}</p>{/if}
 </article>
 
 <style>
@@ -261,12 +261,16 @@
     border-radius: 0.65rem;
     border: 1px solid var(--color-line);
     background: transparent;
-    color: var(--color-ink);
+    color: var(--color-cream);
     cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .variant-btn:hover:not(:disabled) {
+    border-color: rgb(240 230 208 / 0.25);
   }
   .variant-btn.is-on {
-    border-color: var(--color-accent);
-    background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+    border-color: var(--color-orange);
+    background: color-mix(in srgb, var(--color-orange) 12%, transparent);
   }
   .variant-title {
     font-weight: 600;

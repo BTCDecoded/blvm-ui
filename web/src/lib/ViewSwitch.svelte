@@ -7,18 +7,34 @@
     { id: "insights", label: "Insights", icon: "insights" },
   ];
   const active = $derived(Math.max(0, views.findIndex((v) => v.id === ui.page)));
+  let list: HTMLDivElement | undefined = $state();
+
+  function onKey(e: KeyboardEvent) {
+    let next = -1;
+    if (e.key === "ArrowRight") next = (active + 1) % views.length;
+    else if (e.key === "ArrowLeft") next = (active - 1 + views.length) % views.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = views.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    setPage(views[next].id);
+    list?.querySelector<HTMLElement>(`[data-view="${views[next].id}"]`)?.focus();
+  }
 </script>
 
 <div class="switch-row">
-  <div class="switch" role="tablist" aria-label="Dashboard view" style="--n:{views.length}; --i:{active}">
+  <div class="switch" role="tablist" aria-label="Dashboard view" style="--n:{views.length}; --i:{active}" bind:this={list}>
     <span class="thumb" aria-hidden="true"></span>
     {#each views as v, i}
       <button
         type="button"
         role="tab"
+        data-view={v.id}
         aria-selected={i === active}
+        tabindex={i === active ? 0 : -1}
         class="opt {i === active ? 'is-on' : ''}"
         onclick={() => setPage(v.id)}
+        onkeydown={onKey}
       >
         <Icon name={v.icon} class="h-4 w-4" />
         {v.label}

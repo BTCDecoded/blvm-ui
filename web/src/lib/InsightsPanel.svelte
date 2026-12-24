@@ -28,6 +28,11 @@
   const healthColor = $derived(
     health === "good" ? "text-good" : health === "heal" ? "text-heal" : "text-dead",
   );
+
+  function fmtBar(v: number): string {
+    if (v >= 1000) return `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k`;
+    return String(v);
+  }
 </script>
 
 <section class="insights-stack">
@@ -203,8 +208,8 @@
       </div>
       <div class="bars">
         {#each arrival as v, i}
-          <div class="bar-slot">
-            {#if v > 0}<span class="bar-count">{v}</span>{/if}
+          <div class="bar-slot" title={`${fmt(v)} blocks`}>
+            {#if v > 0}<span class="bar-count">{fmtBar(v)}</span>{/if}
             <b
               class="bar {i === arrival.length - 1 ? 'bg-orange' : 'bg-orange/45'}"
               style="height:{Math.max(3, (v / maxBar) * 100)}%"
@@ -229,10 +234,12 @@
   }
   .insights-top {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.75rem;
   }
   .insights-bottom {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.75rem;
   }
   @media (min-width: 1024px) {
@@ -345,6 +352,7 @@
   .bars {
     display: flex;
     flex: 1 1 auto;
+    min-width: 0;
     min-height: 6rem;
     align-items: stretch;
     gap: 0.5rem;
@@ -352,6 +360,7 @@
   .bar-slot {
     display: flex;
     flex: 1 1 0;
+    min-width: 0;
     flex-direction: column;
     justify-content: flex-end;
     align-items: center;
@@ -363,7 +372,22 @@
     border-radius: 0.4rem 0.4rem 0.15rem 0.15rem;
   }
   .bar-count {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 0.8rem;
     color: var(--color-muted);
+  }
+  @media (max-width: 767px) {
+    .card {
+      padding: 1.25rem;
+    }
+    .bars {
+      gap: 0.25rem;
+    }
+    .bar-count {
+      font-size: 0.65rem;
+    }
   }
 </style>

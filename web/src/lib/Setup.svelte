@@ -423,9 +423,10 @@
   }
 
   // An error is shown inside the card, which scrolls: bring it into view (a phone shows one step at a time).
-  function reveal(node: HTMLElement, _text?: string) {
-    node.scrollIntoView({ block: "nearest" });
-    return { update: () => node.scrollIntoView({ block: "nearest" }) };
+  function reveal(_text?: string) {
+    return (node: HTMLElement) => {
+      node.scrollIntoView({ block: "nearest" });
+    };
   }
 
   const skipLabel = $derived(rerun ? "Close" : skipMarksDone ? "Skip for now" : "Skip");
@@ -630,7 +631,7 @@
             <button type="button" class="ui-btn mt-4" onclick={skip}>Finish without a node</button>
           {/if}
         {:else if relState === "error"}
-          <p class="ui-bad text-[0.95rem]" role="alert" use:reveal={relErr}>{relErr}</p>
+          <p class="ui-bad text-[0.95rem]" role="alert" {@attach reveal(relErr)}>{relErr}</p>
           <button type="button" class="ui-btn mt-4" onclick={() => loadRelease(true)}>Try again</button>
         {:else if unsupported}
           <p class="ui-lead max-w-2xl">
@@ -717,7 +718,7 @@
               <p id="get-norun" class="ui-warn mt-4 text-[0.95rem]" role="alert">{noRunText}</p>
             {/if}
             {#if job?.phase === "failed"}
-              <p class="ui-bad mt-4 text-[0.95rem]" role="alert" use:reveal={job.error ?? ""}>
+              <p class="ui-bad mt-4 text-[0.95rem]" role="alert" {@attach reveal(job.error ?? "")}>
                 {job.error || "The download failed."}
                 {job.rolled_back ? " The previous version is back." : job.error?.includes("Nothing was installed") ? "" : " Nothing was installed."}
               </p>
@@ -745,7 +746,7 @@
               {/if}
             </div>
           {/if}
-          {#if getErr}<p class="ui-bad mt-3 text-[0.95rem]" role="alert" use:reveal={getErr}>{getErr}</p>{/if}
+          {#if getErr}<p class="ui-bad mt-3 text-[0.95rem]" role="alert" {@attach reveal(getErr)}>{getErr}</p>{/if}
         {/if}
       {:else if cur === "storage"}
         <h3 class="step-title" tabindex="-1">Storage and options</h3>
@@ -819,8 +820,7 @@
           <p class="ui-note mt-4">There are no modules to add right now.</p>
         {:else}
           <ul class="mods">
-            {#each modChoices as e (e.name)}
-              {@const why = moduleReason(e, mods)}
+            {#each modChoices.map((e) => ({ e, why: moduleReason(e, mods) })) as { e, why } (e.name)}
               <li>
                 <label class="mod {why ? 'is-off' : ''}">
                   <input
@@ -868,9 +868,9 @@
             not answer meanwhile.
           </p>
         {/if}
-        {#if err}<p class="ui-bad mt-4 text-[0.95rem]" role="alert" use:reveal={err}>{err}</p>{/if}
+        {#if err}<p class="ui-bad mt-4 text-[0.95rem]" role="alert" {@attach reveal(err)}>{err}</p>{/if}
       {/if}
-      {#if err && cur !== "summary"}<p class="ui-bad mt-3 text-[0.95rem]" role="alert" use:reveal={err}>{err}</p>{/if}
+      {#if err && cur !== "summary"}<p class="ui-bad mt-3 text-[0.95rem]" role="alert" {@attach reveal(err)}>{err}</p>{/if}
     </div>
     <div class="foot">
       {#if cur === "welcome"}
