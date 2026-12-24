@@ -12,6 +12,8 @@
   import { chainLabel, fmtBytes, networkById, networkLabel } from "./networks";
   import { isManaged, setPage, setSub, ui, type Sub } from "./status.svelte";
   import TabSwitch from "./TabSwitch.svelte";
+  import AdvancedCard from "./AdvancedCard.svelte";
+  import ChainRepairCard from "./ChainRepairCard.svelte";
   import PruningCard from "./PruningCard.svelte";
   import UpdatesCard from "./UpdatesCard.svelte";
   import ValidationCard from "./ValidationCard.svelte";
@@ -233,6 +235,8 @@
         {/if}
       {:else if tab === "chain"}
         <PruningCard />
+        <ChainRepairCard />
+        <AdvancedCard />
         <details class="panel ui-card av-details">
           <summary class="av-summary">Advanced: Assume-valid height (scripts still verified on this node)</summary>
           <div class="mt-4">

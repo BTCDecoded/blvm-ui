@@ -305,4 +305,28 @@ export const updateConsole = (tag?: string) =>
 
 export const diagnosticsDownloadUrl = () => "/api/diagnostics?download=1";
 
+export type RpcLogin = { ok: boolean; url: string; user?: string | null; pass?: string | null; cookie?: string | null };
+export const fetchRpcLogin = () => getJson<RpcLogin>("/api/rpc/login");
+
+export async function rpcRead(method: string, params: unknown[] = []): Promise<unknown> {
+  const j = await postJson<{ ok: boolean; result?: unknown; error?: string }>("/api/rpc/read", { method, params });
+  if (j.ok === false) throw new Error(j.error || "method not allowed");
+  return j.result;
+}
+
+export const lookupTx = (txid: string) => postJson<{ ok: boolean; result?: unknown; error?: string }>("/api/tx", { txid });
+export const decodeTx = (hex: string) => postJson<{ ok: boolean; result?: unknown; error?: string }>("/api/tx/decode", { hex });
+export const lookupTxOut = (txid: string, n: number) =>
+  postJson<{ ok: boolean; result?: unknown; error?: string }>("/api/tx/out", { txid, n });
+export const broadcastTx = (hex: string) =>
+  postJson<{ ok: boolean; txid?: unknown; error?: string }>("/api/tx/broadcast", { hex, confirm: true });
+export const invalidateBlock = (hash: string) =>
+  postJson<{ ok: boolean; result?: unknown; error?: string }>("/api/chain/invalidate", { hash, confirm: true });
+export const reconsiderBlock = (hash: string) =>
+  postJson<{ ok: boolean; result?: unknown; error?: string }>("/api/chain/reconsider", { hash, confirm: true });
+export const lookupAddress = (address: string) =>
+  postJson<{ ok: boolean; validate?: unknown; info?: unknown; error?: string }>("/api/address", { address });
+export const indexHistory = (body: { address?: string; script?: string }) =>
+  postJson<{ ok: boolean; script?: string; result?: unknown; error?: string }>("/api/modules/blvm-index/history", body);
+
 export { emptySnapshot };

@@ -97,6 +97,14 @@
     <span class="ui-chip">{missing ? "Not available" : `${installed.length} installed`}</span>
   </div>
   <p class="ui-lead">Optional add-ons that run next to the node. Mining pages appear in the sidebar when a mining module is on.</p>
+  <p class="ui-note mt-3">
+    ZeroMQ:
+    {#if !installed.find((m) => m.name === "blvm-zmq")}not installed
+    {:else if !installed.find((m) => m.name === "blvm-zmq")?.enabled}installed, off
+    {:else if installed.find((m) => m.name === "blvm-zmq")?.loaded}loaded
+    {:else}enabled, not loaded yet
+    {/if}
+  </p>
 
   {#if missing}
     <p class="ui-note mt-3">Modules are not available on this host yet.</p>

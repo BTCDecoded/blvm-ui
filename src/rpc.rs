@@ -138,6 +138,11 @@ fn rpc_pool() -> &'static Mutex<HashMap<String, TcpStream>> {
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Drop a keep-alive socket so a stopped node cannot keep answering on it.
+pub async fn drop_pooled(rpc_addr: &str) {
+    rpc_pool().lock().await.remove(rpc_addr);
+}
+
 async fn connect(rpc_addr: &str) -> Result<TcpStream> {
     match tokio::time::timeout(Duration::from_millis(800), TcpStream::connect(rpc_addr)).await {
         Ok(Ok(s)) => Ok(s),
@@ -437,6 +442,30 @@ pub fn allowed_setting(method: &str) -> bool {
     )
 }
 
+/// Read-only methods the Console RPC page may call. Writes stay off this list.
+pub fn allowed_read(method: &str) -> bool {
+    matches!(
+        method,
+        "help"
+            | "getblockchaininfo"
+            | "getblockcount"
+            | "getblockhash"
+            | "getblock"
+            | "getblockheader"
+            | "getmempoolinfo"
+            | "getrawmempool"
+            | "getpeerinfo"
+            | "getnetworkinfo"
+            | "decoderawtransaction"
+            | "gettxout"
+            | "getpruneinfo"
+            | "estimatesmartfee"
+            | "getrawtransaction"
+            | "validateaddress"
+            | "getaddressinfo"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +481,22 @@ mod tests {
         assert!(!allowed_setting("getblockchaininfo"));
         assert!(!allowed_setting("stop"));
         assert!(!allowed_setting(""));
+        assert!(!allowed_setting("sendrawtransaction"));
+        assert!(!allowed_setting("invalidateblock"));
+        assert!(!allowed_setting("reconsiderblock"));
+    }
+
+    #[test]
+    fn read_allowlist_is_read_only() {
+        assert!(allowed_read("getblockchaininfo"));
+        assert!(allowed_read("help"));
+        assert!(allowed_read("getrawtransaction"));
+        assert!(allowed_read("validateaddress"));
+        assert!(!allowed_read("stop"));
+        assert!(!allowed_read("invalidateblock"));
+        assert!(!allowed_read("reconsiderblock"));
+        assert!(!allowed_read("sendrawtransaction"));
+        assert!(!allowed_read("addnode"));
     }
 
     #[test]

@@ -23,4 +23,5 @@ export function moduleReason(e: ModuleIndexEntry, data: ModulesResponse | null):
 /** Page ids (design L) → how the sidebar shows them and what installs them. */
 export const MODULE_PAGES: Record<string, { label: string; icon: string; installHint: string }> = {
   mining: { label: "Mining", icon: "mining", installHint: "Stratum V2 or DATUM" },
+  index: { label: "Index", icon: "cube", installHint: "Address Index" },
 };

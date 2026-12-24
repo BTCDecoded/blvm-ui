@@ -7,7 +7,11 @@ export type Page =
   | "network"
   | "logs"
   | "insights"
-  | "settings";
+  | "settings"
+  | "rpc"
+  | "tx"
+  | "address"
+  | "index";
 /** The Settings sub-pages (tabs); `#settings/chain` opens one. */
 export type Sub = "node" | "network" | "chain" | "modules" | "console";
 export const SUBS: Sub[] = ["node", "network", "chain", "modules", "console"];
@@ -31,6 +35,10 @@ const PAGES: Page[] = [
   "logs",
   "insights",
   "settings",
+  "rpc",
+  "tx",
+  "address",
+  "index",
 ];
 
 function parseHash(): { page: Page; sub: Sub } {

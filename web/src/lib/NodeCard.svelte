@@ -6,7 +6,7 @@
   import Light from "./Light.svelte";
   import { networkText } from "./networks";
   import { pendingText, storageText, storageView } from "./pruning";
-  import { switchRunning, ui } from "./status.svelte";
+  import { setPage, switchRunning, ui } from "./status.svelte";
   import type { ConsoleSettings, NodeAction, ProcessState } from "./types";
 
   // Design G.1: the managed Node card (replaces "Node Process").
@@ -41,6 +41,8 @@
   let busy = $state(false);
   let hint = $state("");
   let crashLog = $state<string[]>([]);
+  let stopLog = $state<string[]>([]);
+  let logsBusy = $state(false);
   let settings = $state<ConsoleSettings>({});
   let settingsErr = $state("");
 
@@ -84,6 +86,38 @@
       .then((r) => (crashLog = r.lines.slice(-50).map((l) => l.text)))
       .catch(() => (crashLog = []));
   });
+
+  let stopFor = "";
+  const stopKey = $derived(st === "stopped" && proc.since ? `${proc.since}` : "");
+  $effect(() => {
+    const key = stopKey;
+    if (key === "") {
+      stopFor = "";
+      stopLog = [];
+      return;
+    }
+    if (stopFor === key) return;
+    stopFor = key;
+    fetchLogs(undefined, 50)
+      .then((r) => (stopLog = r.lines.slice(-50).map((l) => l.text)))
+      .catch(() => (stopLog = []));
+  });
+
+  async function openLogs() {
+    if (logsBusy) return;
+    logsBusy = true;
+    try {
+      if (ui.snap.show_logs !== true) {
+        const saved = await patchSettings({ show_logs: true });
+        ui.snap = { ...ui.snap, show_logs: saved.show_logs === true };
+      }
+      setPage("logs");
+    } catch {
+      setPage("logs");
+    } finally {
+      logsBusy = false;
+    }
+  }
 
   onMount(() => {
     getSettings()
@@ -164,6 +198,16 @@
     <p class="ui-note mt-4">Saving chain state. A node that is syncing can take a few minutes to stop cleanly.</p>
   {:else if st === "starting"}
     <p class="ui-note mt-4">Starting. The node can take a minute or two before it answers.</p>
+  {/if}
+
+  {#if st === "stopped" && !agentGone}
+    <div class="mt-4">
+      <p class="ui-sub mb-2">Last log lines</p>
+      <code class="ui-code ui-log" aria-label="Last log lines">{stopLog.length ? stopLog.join("\n") : "No log lines available."}</code>
+      <div class="mt-3">
+        <button type="button" class="ui-btn-ghost" disabled={logsBusy} onclick={openLogs}>Open the Logs page</button>
+      </div>
+    </div>
   {/if}
 
   {#if st === "crashed" && !agentGone}

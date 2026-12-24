@@ -270,6 +270,15 @@
       </div>
       {#if warning && (restarting || storage.pending || !active)}<p class="ui-note ui-warn mt-3" role="status">{warning}</p>{/if}
       {#if note}<p class="ui-note mt-3" role="status">{note}</p>{/if}
+      {#if s.pruning?.converting}
+        <p class="ui-note ui-warn mt-3" role="status">
+          The node is converting the store to the new prune window.
+          {#if s.pruning.stored_from_height != null}
+            Stored from height {fmt(s.pruning.stored_from_height)}
+            {#if s.pruning.stored_blocks != null} · {fmt(s.pruning.stored_blocks)} blocks{/if}.
+          {/if}
+        </p>
+      {/if}
       {#if active || nodeAnswers}
         <p class="ui-sub mb-2 mt-4">The node is running with</p>
         <code class="ui-code" aria-label="Pruning the running node reports"

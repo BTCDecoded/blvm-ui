@@ -18,6 +18,12 @@ pub struct PeerRow {
     pub subver: String,
     /// Rough location from the local IP database (`None` when unknown).
     pub geo: Option<crate::geo::PeerGeo>,
+    pub ping_ms: Option<f64>,
+    pub bytes_sent: Option<u64>,
+    pub bytes_recv: Option<u64>,
+    pub services: Option<String>,
+    pub conntime: Option<u64>,
+    pub synced_blocks: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +47,9 @@ pub struct Snapshot {
     pub syncing: bool,
     pub behind: u64,
     pub local_height: u64,
+    /// Header tip from `getblockchaininfo.headers`. Absent on an older host.
+    #[serde(default)]
+    pub headers: u64,
     pub network_height: u64,
     pub ibd: bool,
     pub ibd_label: String,
@@ -153,6 +162,9 @@ pub struct PruningView {
     /// `"estimated"` (computed from the setting and the heights), `"verified"` (the console asked the node for
     /// the blocks around `stored_from_height`) or `"unknown"`.
     pub source: &'static str,
+    /// The node is deleting old blocks after a prune convert. The Chain card says so.
+    #[serde(default)]
+    pub converting: bool,
     /// The keep setting `stored_from_height` was measured for (a probe result is void when the setting changes).
     #[serde(skip)]
     pub probed_keep: Option<u64>,
@@ -171,6 +183,7 @@ impl Default for PruningView {
             stored_blocks: None,
             source: "unknown",
             probed_keep: None,
+            converting: false,
         }
     }
 }
@@ -269,6 +282,7 @@ impl Snapshot {
             syncing: false,
             behind: 0,
             local_height: 0,
+            headers: 0,
             network_height: 0,
             ibd: false,
             ibd_label: "idle".into(),
@@ -599,6 +613,81 @@ impl std::fmt::Display for ChainInfoMissing {
 
 impl std::error::Error for ChainInfoMissing {}
 
+fn managed_node_is_down(g: &LiveState) -> bool {
+    if !g.console.is_managed() {
+        return false;
+    }
+    let Some(agent) = g.console.agent.as_ref() else {
+        return false;
+    };
+    let view = agent.view();
+    match view.state {
+        crate::agent::ProcState::Crashed => true,
+        // A never-started agent is also Stopped, and tests poll a fake RPC in that state.
+        // After a real run, `since` is set; a leftover socket must not count then.
+        crate::agent::ProcState::Stopped => view.since.is_some(),
+        _ => false,
+    }
+}
+
+/// Show the managed node as down without asking RPC. A leftover socket must not keep `last_seen`
+/// moving or replace the last real height with zeros.
+fn show_managed_node_down(g: &mut LiveState) {
+    let last_known = g
+        .views
+        .get(&g.rpc_addr)
+        .and_then(|c| c.last_known.clone());
+    if g.snapshot.local_height == 0 {
+        if let Some(lk) = last_known.filter(|lk| lk.local_height > 0) {
+            g.snapshot.local_height = lk.local_height;
+            g.snapshot.network_height = lk.network_height;
+            g.snapshot.behind = lk.behind;
+            g.snapshot.sync_pct = lk.sync_pct;
+            g.snapshot.sync_pct_num = lk.sync_pct_num;
+            g.snapshot.ibd = lk.ibd;
+            if !lk.network.is_empty() && lk.network != "—" {
+                g.snapshot.network = lk.network;
+            }
+            g.snapshot.last_seen = Some(lk.at);
+        }
+    }
+    g.snapshot.connected = false;
+    g.snapshot.frozen = false;
+    g.snapshot.node_running = false;
+    g.fail_streak = 0;
+    stamp_power(g);
+}
+
+async fn drop_managed_rpc_if_down(state: &Shared) {
+    let addr = {
+        let g = state.read().await;
+        managed_node_is_down(&g).then(|| g.rpc_addr.clone())
+    };
+    if let Some(addr) = addr.filter(|a| !a.is_empty()) {
+        rpc::drop_pooled(&addr).await;
+    }
+}
+
+async fn reapply_added_nodes(state: &Shared, rpc_addr: &str) {
+    let (nodes, connected, peers) = {
+        let g = state.read().await;
+        (
+            g.console.settings.added_nodes.clone(),
+            g.snapshot.connected,
+            g.snapshot.peer_rows.iter().map(|p| p.addr.clone()).collect::<Vec<_>>(),
+        )
+    };
+    if !connected || nodes.is_empty() {
+        return;
+    }
+    for addr in nodes {
+        if peers.iter().any(|p| p == &addr) {
+            continue;
+        }
+        let _ = rpc::call_params(rpc_addr, "addnode", serde_json::json!([addr, "add"])).await;
+    }
+}
+
 async fn poll_inner(state: &Shared, full: bool) {
     let rpc_addr = { state.read().await.rpc_addr.clone() };
     if rpc_addr.is_empty() {
@@ -607,8 +696,20 @@ async fn poll_inner(state: &Shared, full: bool) {
         stamp_power(&mut g);
         return;
     }
+    // A managed node that is stopped or crashed is not live, even if a leftover RPC socket still
+    // answers. Polling that socket is what made Home say "At network tip" at height 0.
+    if managed_node_is_down(&*state.read().await) {
+        drop_managed_rpc_if_down(state).await;
+        let mut g = state.write().await;
+        show_managed_node_down(&mut g);
+        return;
+    }
     match refresh(&rpc_addr, state, full).await {
-        Ok(()) => {}
+        Ok(()) => {
+            if full {
+                reapply_added_nodes(state, &rpc_addr).await;
+            }
+        }
         Err(e) => {
             let listening = node_ctl::node_is_up(&rpc_addr).await;
             let mut g = state.write().await;
@@ -1042,6 +1143,12 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
+                ping_ms: p.get("pingtime").and_then(|v| v.as_f64()).map(|s| s * 1000.0),
+                bytes_sent: json_u64_field(p, "bytessent"),
+                bytes_recv: json_u64_field(p, "bytesrecv"),
+                services: p.get("services").and_then(|v| v.as_str()).map(str::to_string),
+                conntime: json_u64_field(p, "conntime"),
+                synced_blocks: json_u64_field(p, "synced_blocks"),
             })
             .filter(|p| !p.addr.is_empty())
             .collect();
@@ -1212,6 +1319,7 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
         syncing: ibd || healing,
         behind,
         local_height: blocks,
+        headers,
         network_height,
         ibd,
         ibd_label: if ibd {
@@ -1278,6 +1386,9 @@ async fn refresh(rpc_addr: &str, state: &Shared, full: bool) -> anyhow::Result<(
         g.loaded_modules = mods;
     }
     finish_pruning_with_node(&mut g.snapshot.pruning, prune_keep, blocks, network_height);
+    g.snapshot.pruning.converting = g.snapshot.pruning.node_enabled == Some(true)
+        && g.snapshot.pruning.keep_blocks.is_some_and(|k| blocks > k)
+        && g.snapshot.pruning.stored_from_height == Some(0);
     stamp_power(&mut g);
     let snap = g.snapshot.clone();
     let lk = crate::persist::LastKnown {

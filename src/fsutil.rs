@@ -105,7 +105,11 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let before = sync_count();
         write_atomic_bytes(&p, b"{\"a\":1}", None).unwrap();
+        // Windows cannot flush a folder handle the way Unix can; `sync_dir` is a no-op there.
+        #[cfg(unix)]
         assert_eq!(sync_count(), before + 2, "the file and then its folder are synced");
+        #[cfg(not(unix))]
+        assert_eq!(sync_count(), before + 1, "the file is synced");
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"a\":1}");
         write_atomic_bytes(&p, b"{\"a\":2}", None).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"a\":2}");

@@ -107,7 +107,7 @@ pub fn builtin_index() -> Vec<ModuleIndexEntry> {
             title: "Address Index".into(),
             description: "Script history, Electrum, and Esplora listeners.".into(),
             category: "indexing".into(),
-            pages: vec![],
+            pages: vec!["index".into()],
             ports: vec![],
             platforms: supported(),
             coming_soon: false,

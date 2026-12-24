@@ -23,6 +23,12 @@ export type PeerRow = {
   subver: string;
   /** Rough location from an IP lookup, when the host provides one. */
   geo?: PeerGeo | null;
+  ping_ms?: number | null;
+  bytes_sent?: number | null;
+  bytes_recv?: number | null;
+  services?: string | null;
+  conntime?: number | null;
+  synced_blocks?: number | null;
 };
 
 export type BanRow = {
@@ -44,6 +50,8 @@ export type Snapshot = {
   syncing: boolean;
   behind: number;
   local_height: number;
+  /** Header tip from the node. Absent on an older host. */
+  headers?: number;
   network_height: number;
   ibd: boolean;
   ibd_label: string;
@@ -215,6 +223,7 @@ export type Pruning = {
   stored_from_height: number | null;
   stored_blocks: number | null;
   source: "estimated" | "verified" | "unknown";
+  converting?: boolean;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -607,6 +616,9 @@ export type ConsoleSettings = {
   note?: string;
   /** Host only. Extra environment for the node; an empty value unsets the variable. */
   child_env?: Record<string, string>;
+  dbcache_mb?: number | null;
+  max_mempool_mb?: number | null;
+  added_nodes?: string[];
   /** Host only. Setting names pinned by environment variables. */
   env_locked?: string[];
   /** Host only. Where each pinned-able setting came from: "env" | "file" | "bundle" | "default" | "none". */
@@ -661,6 +673,7 @@ export const emptySnapshot = (): Snapshot => ({
   syncing: false,
   behind: 0,
   local_height: 0,
+  headers: 0,
   network_height: 0,
   ibd: false,
   ibd_label: "idle",

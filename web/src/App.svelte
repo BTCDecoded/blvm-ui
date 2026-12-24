@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { ApiError, fetchAuthStatus, fetchStatus, logoutConsole } from "./lib/api";
+  import AddressPanel from "./lib/AddressPanel.svelte";
   import HomePanel from "./lib/HomePanel.svelte";
   import Icon from "./lib/Icon.svelte";
+  import IndexPanel from "./lib/IndexPanel.svelte";
   import InsightsPanel from "./lib/InsightsPanel.svelte";
+  import RpcPanel from "./lib/RpcPanel.svelte";
+  import TxPanel from "./lib/TxPanel.svelte";
   import Light from "./lib/Light.svelte";
   import LoginGate from "./lib/LoginGate.svelte";
   import NetworkPanel from "./lib/NetworkPanel.svelte";
@@ -23,6 +27,9 @@
   const home: Item = { id: "home", label: "Home", icon: "home" };
   const network: Item = { id: "network", label: "Network", icon: "network" };
   const logs: Item = { id: "logs", label: "Logs", icon: "logs" };
+  const rpc: Item = { id: "rpc", label: "RPC", icon: "terminal" };
+  const tx: Item = { id: "tx", label: "Tx", icon: "link" };
+  const address: Item = { id: "address", label: "Address", icon: "pin" };
   const settings: Item = { id: "settings", label: "Settings", icon: "settings" };
 
   // Design L: core pages plus the pages installed modules add. A host that does not send `modules_pages`
@@ -33,7 +40,7 @@
     // Logs is off until the user turns it on in Settings (`show_logs`).
     const showLogs = ui.ready && ui.snap.show_logs === true;
     const extra = (mp ?? []).filter((id) => id in MODULE_PAGES).map((id) => ({ id: id as Page, ...MODULE_PAGES[id] }));
-    return [home, ...extra, network, ...(showLogs ? [logs] : []), settings];
+    return [home, ...extra, network, rpc, tx, address, ...(showLogs ? [logs] : []), settings];
   });
 
   // A module page whose module is not there (typed URL, or the module was just removed).
@@ -193,6 +200,14 @@
         <SettingsPanel />
       {:else if ui.page === "network"}
         <NetworkPanel />
+      {:else if ui.page === "rpc"}
+        <RpcPanel />
+      {:else if ui.page === "tx"}
+        <TxPanel />
+      {:else if ui.page === "address"}
+        <AddressPanel />
+      {:else if ui.page === "index"}
+        <IndexPanel />
       {:else if ui.page === "mining"}
         <MiningPanel />
       {:else}
