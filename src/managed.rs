@@ -374,6 +374,8 @@ impl Console {
                 modules_disabled: self.settings.modules_disabled.clone(),
                 minimal: self.settings.node_variant_effective() == releases::VARIANT_MINIMAL,
                 profile_document: None,
+                dbcache_mb: self.settings.dbcache_mb,
+                max_mempool_mb: self.settings.max_mempool_mb,
             },
         }
     }
@@ -787,12 +789,27 @@ pub fn stamp(g: &mut LiveState) {
         }
     }
 
-    // The process ended a moment ago: the last poll's "connected" is a memory, not a fact.
-    let just_ended = matches!(view.state, ProcState::Stopped | ProcState::Crashed)
-        && view.since.is_some_and(|t| crate::persist::unix_now().saturating_sub(t) < 3);
-    if just_ended {
+    // A managed node the user stopped, or one that crashed, is not connected. A leftover RPC
+    // socket can still answer after the process is gone; that answer is not a live tip.
+    let ran_then_stopped = view.state == ProcState::Stopped && view.since.is_some();
+    if ran_then_stopped || view.state == ProcState::Crashed {
         snap.connected = false;
         snap.frozen = false;
+        snap.network_active = false;
+        snap.accepting_inbound = false;
+        snap.peers = 0;
+        snap.inbound = 0;
+        snap.outbound = 0;
+        snap.peer_rows.clear();
+    }
+    if matches!(view.state, ProcState::Stopped | ProcState::Crashed) && snap.local_height == 0 {
+        if let Some(h) = c.network().and_then(|n| {
+            networks::read_meta(&c.eff.data_root, n)
+                .and_then(|m| m.last_height)
+                .filter(|h| *h > 0)
+        }) {
+            snap.local_height = h;
+        }
     }
 
     // A node that was just spawned has not answered yet: a parked snapshot of this network (restored
@@ -1105,6 +1122,9 @@ pub fn settings_json(c: &Console) -> Value {
         "self_advertise": s.self_advertise.unwrap_or(true),
         "node_variant": s.node_variant_effective(),
         "child_env": s.child_env,
+        "dbcache_mb": s.dbcache_mb,
+        "max_mempool_mb": s.max_mempool_mb,
+        "added_nodes": s.added_nodes,
         "env_locked": c.eff.env_locked,
         "sources": {
             "mode": c.eff.mode_source,
@@ -1680,6 +1700,33 @@ async fn patch_settings_inner(state: &Shared, body: &Value) -> (u16, Value) {
                 Value::String(raw) if raw.trim().is_empty() => s.tor_proxy = None,
                 Value::String(raw) if valid_proxy_url(raw.trim()) => s.tor_proxy = Some(raw.trim().to_string()),
                 _ => return err(400, "tor_proxy must be a proxy URL such as socks5h://127.0.0.1:9050 (or empty)."),
+            },
+            "dbcache_mb" => match v {
+                Value::Null => s.dbcache_mb = None,
+                _ => match v.as_u64() {
+                    Some(n) if (1..=1_048_576).contains(&n) => s.dbcache_mb = Some(n),
+                    _ => return err(400, "dbcache_mb must be a whole number of MiB (or null for the node default)."),
+                },
+            },
+            "added_nodes" => {
+                let Some(list) = v.as_array().filter(|a| a.len() <= 64) else {
+                    return err(400, "added_nodes must be a list of IP:port addresses.");
+                };
+                let mut out = Vec::new();
+                for item in list {
+                    match item.as_str().map(str::trim).filter(|a| !a.is_empty() && a.len() <= 80 && a.contains(':')) {
+                        Some(a) => out.push(a.to_string()),
+                        None => return err(400, "added_nodes must be a list of IP:port addresses."),
+                    }
+                }
+                s.added_nodes = out;
+            }
+            "max_mempool_mb" => match v {
+                Value::Null => s.max_mempool_mb = None,
+                _ => match v.as_u64() {
+                    Some(n) if (1..=1_048_576).contains(&n) => s.max_mempool_mb = Some(n),
+                    _ => return err(400, "max_mempool_mb must be a whole number of MiB (or null for the node default)."),
+                },
             },
             "node_variant" => match v {
                 Value::Null => s.node_variant = None,
@@ -3373,6 +3420,38 @@ mod tests {
         assert_eq!(snap.health_label, "Node stopped");
         assert!(!snap.node_running);
         assert_eq!(snap.node_power_label, "Turn Node On");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// A leftover RPC answer after stop must not make the node look live again.
+    #[tokio::test]
+    async fn a_stopped_managed_node_stays_disconnected_even_if_rpc_still_answers() {
+        let f = fixture("stop-truth", managed_env(), true);
+        let (code, _) = patch_settings(&f.state, &json!({"network":"regtest"})).await;
+        assert_eq!(code, 200);
+        let r = node_action(&f.state, "start").await;
+        assert!(r.ok, "{:?}", r.error);
+        let agent = f.state.read().await.console.agent.clone().unwrap();
+        agent.stop_and_wait().await;
+        let seen_before = {
+            let mut g = f.state.write().await;
+            g.snapshot.connected = true;
+            g.snapshot.node_running = true;
+            g.snapshot.local_height = 0;
+            g.snapshot.network = "unknown".into();
+            g.snapshot.last_seen = Some(1_700_000_000);
+            stamp_power(&mut g);
+            g.snapshot.last_seen
+        };
+        crate::state::poll_once(&f.state).await;
+        let snap = f.state.read().await.snapshot.clone();
+        assert!(!snap.connected, "{snap:?}");
+        assert!(!snap.node_running);
+        assert_eq!(snap.health_label, "Node stopped");
+        assert_eq!(snap.node_status, "Down");
+        assert_eq!(snap.node_power_label, "Turn Node On");
+        assert_eq!(snap.last_seen, seen_before);
+        assert_ne!(snap.network, "unknown");
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

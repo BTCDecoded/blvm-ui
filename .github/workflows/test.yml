@@ -63,6 +63,7 @@ jobs:
       - name: cargo test and build (headless + desktop container)
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo test --locked --lib
           cargo build --locked --bin blvm-ui-next
           $vCli = (& .\target\debug\blvm-ui-next.exe --version | Out-String).Trim()
@@ -77,6 +78,7 @@ jobs:
       - name: Smoke-test NSIS Windows installer build
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install -y nsis --no-progress

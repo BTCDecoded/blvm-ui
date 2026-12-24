@@ -128,6 +128,13 @@
             </span>
             <strong class="mt-1 block truncate text-[1.4625rem] font-medium">{fmt(s.local_height)}</strong>
           </div>
+          <div class="min-w-0" title="Headers the node has downloaded">
+            <span class="flex items-center gap-1.5 text-[0.845rem] font-medium tracking-wide text-muted uppercase">
+              <Icon name="link" class="h-[0.975rem] w-[0.975rem]" />
+              Headers
+            </span>
+            <strong class="mt-1 block truncate text-[1.4625rem] font-medium">{s.headers != null ? fmt(s.headers) : "—"}</strong>
+          </div>
           <div class="min-w-0">
             <span class="flex items-center gap-1.5 text-[0.845rem] font-medium tracking-wide text-muted uppercase">
               <Icon name="link" class="h-[0.975rem] w-[0.975rem]" />

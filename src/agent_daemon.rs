@@ -176,6 +176,8 @@ impl Daemon {
                 minimal: crate::releases::normalize_variant(d.node_variant.as_deref())
                     == crate::releases::VARIANT_MINIMAL,
                 profile_document: None,
+                dbcache_mb: None,
+                max_mempool_mb: None,
             },
         }
     }

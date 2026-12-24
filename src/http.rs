@@ -2,6 +2,7 @@ use crate::auth::{self, AuthConfig};
 use crate::installer;
 use crate::managed;
 use crate::node_ctl::{self, PowerPhase};
+use crate::operator;
 use crate::state::{poll_once, stamp_power, Shared};
 use crate::switch;
 use bytes::Bytes;
@@ -449,6 +450,73 @@ async fn handle(
             let (code, v) = managed::block_json(&state, height, hash).await;
             json_status(code, &v)
         }
+        (Method::GET, "/api/rpc/login") => {
+            let (code, v) = operator::rpc_login_json(&state).await;
+            json_status(code, &v)
+        }
+        (Method::POST, "/api/rpc/read") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::rpc_read(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/tx") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::tx_lookup(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/tx/decode") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::tx_decode(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/tx/out") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::tx_out(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/tx/broadcast") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::tx_broadcast(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/chain/invalidate") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::invalidate_block(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/chain/reconsider") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::reconsider_block(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/address") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::address_lookup(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
+        (Method::POST, "/api/modules/blvm-index/history") => match read_json(req).await {
+            Err(r) => r,
+            Ok(body) => {
+                let (code, v) = operator::index_history(&state, &body).await;
+                json_status(code, &v)
+            }
+        },
         (Method::GET, "/api/diagnostics") => {
             let mut r = json_ok(&managed::diagnostics_json(&state).await);
             if query_param(query.as_deref(), "download").is_some_and(|v| v == "1" || v == "true") {

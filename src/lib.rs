@@ -12,6 +12,7 @@ pub mod managed;
 pub mod modules;
 pub mod networks;
 pub mod node_ctl;
+pub mod operator;
 pub mod persist;
 pub mod procinfo;
 pub mod releases;

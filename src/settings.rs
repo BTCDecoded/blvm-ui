@@ -120,6 +120,13 @@ pub struct ConsoleSettings {
     pub self_advertise: Option<bool>,
     /// Managed node binary flavor: `"blvm"` (standard full node, default) or `"blvm-minimal"` (hardened minimal build).
     pub node_variant: Option<String>,
+    /// Database cache in MiB (`dbcache_mb`). `None` leaves the node default.
+    pub dbcache_mb: Option<u64>,
+    /// Mempool size in MiB (`max_mempool_mb`). `None` leaves the node default.
+    pub max_mempool_mb: Option<u64>,
+    /// Persistent `addnode` `add` peers. The node keeps these only while it runs, so the console
+    /// writes them back after a restart.
+    pub added_nodes: Vec<String>,
 }
 
 impl ConsoleSettings {
@@ -179,6 +186,9 @@ impl Default for ConsoleSettings {
             tor_proxy: None,
             self_advertise: None,
             node_variant: None,
+            dbcache_mb: None,
+            max_mempool_mb: None,
+            added_nodes: Vec::new(),
         }
     }
 }
@@ -815,7 +825,10 @@ mod console_tests {
         let before = crate::fsutil::sync_count();
         let s = ConsoleSettings { node_wanted: Some(false), rpc_user: Some("commons".into()), rpc_pass: Some("x".into()), ..Default::default() };
         save_console(&dir, &s).unwrap();
+        #[cfg(unix)]
         assert!(crate::fsutil::sync_count() >= before + 2, "the file and its folder are flushed");
+        #[cfg(not(unix))]
+        assert!(crate::fsutil::sync_count() >= before + 1, "the file is flushed");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

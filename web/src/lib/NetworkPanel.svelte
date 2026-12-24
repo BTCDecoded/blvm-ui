@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { callSetting } from "./api";
+  import { callSetting, getSettings, patchSettings } from "./api";
   import Icon from "./Icon.svelte";
   import Light from "./Light.svelte";
   import { chainLabel, examplePeerAddr } from "./networks";
@@ -10,7 +10,10 @@
   const online = $derived(s.connected && !s.frozen);
 
   let addPeer = $state("");
+  let addMode = $state<"onetry" | "add">("onetry");
+  let removePeer = $state("");
   let banAddr = $state("");
+  let banSecs = $state("86400");
   let addMsg = $state("");
   let banMsg = $state("");
   let tableMsg = $state("");
@@ -40,9 +43,14 @@
     const addr = addPeer.trim();
     if (!addr) return;
     try {
-      await callSetting("addnode", [addr, "onetry"]);
+      await callSetting("addnode", [addr, addMode]);
+      if (addMode === "add") {
+        const sset = await getSettings();
+        const next = Array.from(new Set([...(sset.added_nodes ?? []), addr]));
+        await patchSettings({ added_nodes: next });
+      }
       addPeer = "";
-      addMsg = `Trying ${addr}.`;
+      addMsg = addMode === "add" ? `Added ${addr}.` : `Trying ${addr}.`;
     } catch (err) {
       addMsg = errText(err);
     }
@@ -53,9 +61,10 @@
     const addr = banAddr.trim();
     if (!addr) return;
     try {
-      await callSetting("setban", [addr, "add", 86400]);
+      const secs = Number(banSecs);
+      await callSetting("setban", [addr, "add", secs]);
       banAddr = "";
-      banMsg = `${addr} blocked for 24 hours.`;
+      banMsg = secs === 0 ? `${addr} blocked permanently.` : `${addr} blocked for ${secs} seconds.`;
     } catch (err) {
       banMsg = errText(err);
     }
@@ -76,8 +85,9 @@
         await callSetting("disconnectnode", [addr]);
         tableMsg = `Disconnected ${addr}.`;
       } else if (act === "block") {
-        await callSetting("setban", [addr, "add", 86400]);
-        tableMsg = `${addr} blocked for 24 hours.`;
+        const secs = Number(banSecs);
+        await callSetting("setban", [addr, "add", secs]);
+        tableMsg = secs === 0 ? `${addr} blocked permanently.` : `${addr} blocked for ${secs} seconds.`;
       } else {
         await callSetting("setban", [addr, "remove"]);
         banMsg = `Unbanned ${addr}.`;
@@ -154,7 +164,7 @@
       <div class="ui-head">
         <h2 class="ui-title"><Icon name="plus" class="h-5 w-5 text-muted" /> Add Peer</h2>
       </div>
-      <p class="ui-lead">Ask the node to connect once to a peer at <code>IP:port</code>.</p>
+      <p class="ui-lead">Connect to a peer at <code>IP:port</code>. One-try is a single attempt. Persistent stays after a restart.</p>
       <form class="mt-auto pt-5" onsubmit={onAddPeer}>
         <label class="ui-label" for="add-peer-addr">Peer Address</label>
         <div class="flex flex-wrap gap-2">
@@ -168,6 +178,30 @@
           />
           <button type="submit" class="ui-btn" disabled={!online || !addPeer.trim()}>Add Peer</button>
         </div>
+        <div class="mt-3 flex flex-wrap gap-3">
+          <label class="ui-note"><input type="radio" bind:group={addMode} value="onetry" /> One try</label>
+          <label class="ui-note"><input type="radio" bind:group={addMode} value="add" /> Persistent</label>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <input class="ui-input" bind:value={removePeer} placeholder="Remove persistent peer" spellcheck="false" />
+          <button
+            type="button"
+            class="ui-btn-ghost"
+            disabled={!online || !removePeer.trim()}
+            onclick={async () => {
+              try {
+                const gone = removePeer.trim();
+                await callSetting("addnode", [gone, "remove"]);
+                const sset = await getSettings();
+                await patchSettings({ added_nodes: (sset.added_nodes ?? []).filter((a) => a !== gone) });
+                addMsg = `Removed ${gone}.`;
+                removePeer = "";
+              } catch (err) {
+                addMsg = errText(err);
+              }
+            }}>Remove</button
+          >
+        </div>
         <p class="ui-note mt-3 min-h-[1.35rem]">{addMsg || (online ? "" : "Node must be online to add peers.")}</p>
       </form>
     </article>
@@ -179,7 +213,7 @@
           Clear All Bans
         </button>
       </div>
-      <p class="ui-lead">Ban an address for 24 hours. It shows up under Blocked Peers below.</p>
+      <p class="ui-lead">Ban an address. Choose how long the ban lasts. Subnets are not accepted.</p>
       <form class="mt-auto pt-5" onsubmit={onBan}>
         <label class="ui-label" for="ban-addr">Address To Block</label>
         <div class="flex flex-wrap gap-2">
@@ -193,6 +227,13 @@
           />
           <button type="submit" class="ui-btn" disabled={!online || !banAddr.trim()}>Block</button>
         </div>
+        <label class="ui-label mt-3" for="ban-secs">Ban duration</label>
+        <select id="ban-secs" class="ui-input" bind:value={banSecs}>
+          <option value="3600">1 hour</option>
+          <option value="86400">24 hours</option>
+          <option value="604800">7 days</option>
+          <option value="0">Permanent</option>
+        </select>
         <p class="ui-note mt-3 min-h-[1.35rem]">{banMsg}</p>
       </form>
     </article>
@@ -207,11 +248,11 @@
       <div class="ui-table-wrap peers-wrap">
         <table class="ui-table">
           <thead>
-            <tr><th>Address</th><th>Direction</th><th class="col-agent">Agent</th><th class="text-right">Actions</th></tr>
+            <tr><th>Address</th><th>Direction</th><th>Ping</th><th>Synced</th><th class="col-agent">Agent</th><th class="text-right">Actions</th></tr>
           </thead>
           <tbody>
             {#if !s.peer_rows?.length}
-              <tr><td class="ui-empty" colspan="4">{online ? "No peers connected yet" : "Node is offline"}</td></tr>
+              <tr><td class="ui-empty" colspan="6">{online ? "No peers connected yet" : "Node is offline"}</td></tr>
             {:else}
               {#each s.peer_rows as p (p.addr)}
                 <tr>
@@ -224,7 +265,9 @@
                       <i class="dot {p.inbound ? 'bg-inbound' : 'bg-outbound'}"></i>{p.inbound ? "Inbound" : "Outbound"}
                     </span>
                   </td>
-                  <td class="col-agent max-w-[14rem] truncate text-muted" title={p.subver}>{p.subver || "—"}</td>
+                  <td class="text-muted">{p.ping_ms != null ? `${Math.round(p.ping_ms)} ms` : "—"}</td>
+                  <td class="text-muted">{p.synced_blocks != null ? p.synced_blocks : "—"}</td>
+                  <td class="col-agent max-w-[14rem] truncate text-muted" title={`${p.subver || ""} ${p.bytes_sent ?? ""}/${p.bytes_recv ?? ""} ${p.services || ""}`}>{p.subver || "—"}</td>
                   <td>
                     <div class="row-actions">
                       <button type="button" class="ui-btn-ghost" onclick={() => peerAct("disconnect", p.addr)}>Disconnect</button>

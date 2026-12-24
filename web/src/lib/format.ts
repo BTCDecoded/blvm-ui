@@ -48,6 +48,9 @@ export function behindLine(s: {
       ? "Node frozen during sync — last known status below"
       : "Node RPC frozen — last known status below";
   }
+  if (s.health_label === "Node stopped") {
+    return "Node is stopped";
+  }
   if (s.health_label === "Node down" || s.health === "dead") {
     return "Node is down — console is still here";
   }

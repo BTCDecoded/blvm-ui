@@ -432,6 +432,8 @@ Active Connections\n\
         let me = std::process::id();
         assert!(comm(me).is_some_and(|c| !c.is_empty()));
         assert!(argv(me).is_some_and(|a| !a.is_empty()));
+        // Windows `cwd` is unimplemented: the lookup always returns None.
+        #[cfg(unix)]
         assert!(cwd(me).is_some());
     }
 
@@ -439,7 +441,10 @@ Active Connections\n\
     fn parents_and_descendants() {
         let me = std::process::id();
         assert!(ppid(me).is_some_and(|p| p > 0));
+        #[cfg(unix)]
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        #[cfg(windows)]
+        let mut child = Command::new("ping").args(["-n", "6", "127.0.0.1"]).spawn().unwrap();
         assert_eq!(ppid(child.id()), Some(me));
         assert!(is_same_or_descendant(child.id(), me));
         assert!(is_same_or_descendant(me, me));

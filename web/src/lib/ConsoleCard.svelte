@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { diagnosticsDownloadUrl, fetchConsoleRelease, patchSettings, updateConsole } from "./api";
+  import { onMount } from "svelte";
+  import { diagnosticsDownloadUrl, fetchConsoleRelease, fetchRpcLogin, patchSettings, updateConsole } from "./api";
   import Icon from "./Icon.svelte";
   import { ui } from "./status.svelte";
   import type { ConsoleReleaseInfo } from "./types";
@@ -12,6 +13,37 @@
   let relErr = $state("");
   let updateMsg = $state("");
   const on = $derived(ui.snap.show_logs === true);
+  let rpcUrl = $state(ui.snap.rpc_addr ? `http://${ui.snap.rpc_addr}` : "");
+  let rpcUser = $state("");
+  let rpcPass = $state("");
+  let rpcCookie = $state("");
+  let revealed = $state(false);
+  let loginErr = $state("");
+
+  async function loadLogin() {
+    loginErr = "";
+    try {
+      const d = await fetchRpcLogin();
+      rpcUrl = d.url || rpcUrl;
+      rpcUser = d.user || "";
+      rpcPass = d.pass || "";
+      rpcCookie = d.cookie || "";
+    } catch (e) {
+      loginErr = e instanceof Error ? e.message : "Could not read the RPC login.";
+    }
+  }
+
+  onMount(() => {
+    void loadLogin();
+  });
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      loginErr = "Could not copy.";
+    }
+  }
 
   async function flip() {
     if (busy) return;
@@ -65,6 +97,46 @@
   <div class="ui-head">
     <h2 class="ui-title"><Icon name="settings" class="h-5 w-5 text-muted" /> Console</h2>
   </div>
+  <dl class="rpc-hand">
+    <div>
+      <dt>RPC URL</dt>
+      <dd class="font-mono text-[0.9rem]">{rpcUrl || "—"}</dd>
+    </div>
+    {#if rpcCookie}
+      <div>
+        <dt>Cookie file</dt>
+        <dd class="font-mono text-[0.85rem]">{rpcCookie}</dd>
+      </div>
+    {/if}
+    {#if revealed && rpcUser}
+      <div>
+        <dt>RPC user</dt>
+        <dd class="font-mono">{rpcUser}</dd>
+      </div>
+      <div>
+        <dt>RPC password</dt>
+        <dd class="font-mono">{rpcPass}</dd>
+      </div>
+    {/if}
+  </dl>
+  <div class="tools">
+    <button type="button" class="ui-btn-ghost" onclick={loadLogin}>Show wallet RPC login</button>
+    <button
+      type="button"
+      class="ui-btn-ghost"
+      onclick={async () => {
+        await loadLogin();
+        revealed = true;
+      }}>Reveal login</button
+    >
+    <button type="button" class="ui-btn-ghost" disabled={!rpcUrl} onclick={() => copyText(rpcUrl)}>Copy URL</button>
+    {#if revealed && rpcPass}
+      <button type="button" class="ui-btn-ghost" onclick={() => copyText(`${rpcUser}:${rpcPass}`)}>Copy login</button>
+    {/if}
+  </div>
+  <p class="ui-note opt-help">Point a local wallet at this URL. The password is not on the status or settings pages.</p>
+  {#if loginErr}<p class="ui-note ui-bad">{loginErr}</p>{/if}
+
   <div class="opt">
     <span>Show the Logs page</span>
     <button
@@ -119,6 +191,15 @@
 </article>
 
 <style>
+  .rpc-hand {
+    display: grid;
+    gap: 0.45rem;
+    margin: 0.4rem 0 0.6rem;
+  }
+  .rpc-hand dt {
+    color: var(--color-muted);
+    font-size: 0.8rem;
+  }
   .opt {
     display: flex;
     align-items: center;

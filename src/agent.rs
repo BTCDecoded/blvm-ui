@@ -194,6 +194,8 @@ pub struct NodeConfigExtras {
     /// The profile document that shipped with the installed node, when there is one.
     /// The console overlays only the login and optional pruning.
     pub profile_document: Option<String>,
+    pub dbcache_mb: Option<u64>,
+    pub max_mempool_mb: Option<u64>,
 }
 
 /// The text of `blvm.toml`, written before every start. `transport_preference` is the one key the node insists
@@ -210,8 +212,10 @@ pub fn node_config_toml_with_extras(
     extras: &NodeConfigExtras,
 ) -> String {
     if let Some(profile) = extras.profile_document.as_deref() {
-        return overlay_profile_document(profile, auth, prune_keep_blocks)
+        let mut out = overlay_profile_document(profile, auth, prune_keep_blocks)
             .unwrap_or_else(|e| format!("# profile document could not be applied: {e}\n"));
+        append_perf_toml(&mut out, extras);
+        return out;
     }
     let mut out = String::from(
         "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
@@ -239,6 +243,7 @@ pub fn node_config_toml_with_extras(
     if let Some(n) = prune_keep_blocks {
         out.push_str(&pruning_toml(n));
     }
+    append_perf_toml(&mut out, extras);
     // The node looks for modules in `modules_dir` relative to its working folder
     // (`<root>/networks/<net>/`). The console installs them in `<root>/modules/`.
     // Official module releases are checksum-verified and currently unsigned, so the
@@ -259,6 +264,18 @@ pub fn node_config_toml_with_extras(
     }
     out.push_str(&module_process_limit_toml());
     out
+}
+
+fn append_perf_toml(out: &mut String, extras: &NodeConfigExtras) {
+    if extras.dbcache_mb.is_none() && extras.max_mempool_mb.is_none() {
+        return;
+    }
+    if let Some(n) = extras.dbcache_mb {
+        out.push_str(&format!("\n[storage]\ndbcache_mb = {n}\n"));
+    }
+    if let Some(n) = extras.max_mempool_mb {
+        out.push_str(&format!("\n[mempool]\nmax_mempool_mb = {n}\n"));
+    }
 }
 
 /// Sidecar next to a versioned node program: `blvm-minimal-v0.3.0.profile.toml`.
