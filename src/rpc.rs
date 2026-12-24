@@ -160,27 +160,57 @@ async fn post_timeout(rpc_addr: &str, payload: &Value, timeout: Duration) -> Res
         let mut pool = rpc_pool().lock().await;
         pool.remove(rpc_addr)
     };
-    let mut stream = match reused {
-        Some(s) => s,
-        None => connect(rpc_addr).await?,
-    };
+    if let Some(mut stream) = reused {
+        let attempt = tokio::time::timeout(timeout, rpc_exchange(&mut stream, rpc_addr, payload))
+            .await
+            .map_err(|_| anyhow!("RPC {rpc_addr} frozen"))?;
+        match attempt {
+            Ok((v, keep_alive)) => {
+                if keep_alive {
+                    rpc_pool().lock().await.insert(rpc_addr.to_string(), stream);
+                }
+                return Ok(v);
+            }
+            // Retry once on a fresh connection when an idle keep-alive socket was closed by the node.
+            Err(e) if is_stale_keepalive_error(&e) => {
+                drop(stream);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let mut stream = connect(rpc_addr).await?;
     let result = tokio::time::timeout(timeout, rpc_exchange(&mut stream, rpc_addr, payload))
         .await
         .map_err(|_| anyhow!("RPC {rpc_addr} frozen"))?;
     match result {
-        Ok(v) => {
-            rpc_pool().lock().await.insert(rpc_addr.to_string(), stream);
+        Ok((v, keep_alive)) => {
+            if keep_alive {
+                rpc_pool().lock().await.insert(rpc_addr.to_string(), stream);
+            }
             Ok(v)
         }
         Err(e) => Err(e),
     }
 }
 
+fn is_stale_keepalive_error(err: &anyhow::Error) -> bool {
+    if let Some(io_err) = err.downcast_ref::<std::io::Error>() {
+        return matches!(
+            io_err.kind(),
+            std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::UnexpectedEof
+        );
+    }
+    err.to_string().contains("RPC response had no body")
+}
+
 async fn rpc_exchange(
     stream: &mut TcpStream,
     rpc_addr: &str,
     payload: &Value,
-) -> Result<Value> {
+) -> Result<(Value, bool)> {
     rpc_exchange_with(stream, rpc_addr, payload, auth_header()).await
 }
 
@@ -189,7 +219,7 @@ async fn rpc_exchange_with(
     rpc_addr: &str,
     payload: &Value,
     auth: Option<String>,
-) -> Result<Value> {
+) -> Result<(Value, bool)> {
     let body = payload.to_string();
     let auth = auth.map(|a| format!("Authorization: {a}\r\n")).unwrap_or_default();
     let req = format!(
@@ -248,7 +278,7 @@ pub async fn probe_once(rpc_addr: &str, creds: Option<(&str, &str)>) -> Result<V
     );
     let mut stream = connect(rpc_addr).await?;
     let auth = creds.map(|(u, p)| basic_auth(&format!("{u}:{p}")));
-    let v = tokio::time::timeout(
+    let (v, _) = tokio::time::timeout(
         Duration::from_secs(4),
         rpc_exchange_with(&mut stream, rpc_addr, &payload, auth),
     )
@@ -338,7 +368,7 @@ fn basic_auth(user_pass: &str) -> String {
     out
 }
 
-async fn read_http_json(stream: &mut TcpStream, rpc_addr: &str) -> Result<Value> {
+async fn read_http_json(stream: &mut TcpStream, rpc_addr: &str) -> Result<(Value, bool)> {
     let mut buf = Vec::with_capacity(4096);
     let header_end = loop {
         let mut tmp = [0u8; 2048];
@@ -355,19 +385,21 @@ async fn read_http_json(stream: &mut TcpStream, rpc_addr: &str) -> Result<Value>
         }
     };
     let headers = std::str::from_utf8(&buf[..header_end]).context("RPC headers")?;
-    if http_status(headers) == Some(401) {
+    let status = http_status(headers);
+    if matches!(status, Some(401 | 403)) {
         return Err(anyhow!(
             "RPC {rpc_addr} rejected the login (set BLVM_UI_RPC_USER/BLVM_UI_RPC_PASS or BLVM_UI_RPC_COOKIE)"
         ));
     }
+    let server_closes = header_connection_close(headers);
+    let is_chunked = header_is_chunked(headers);
     let leftover = buf[header_end + 4..].to_vec();
-    let mut body = leftover;
     const MAX_RPC_BODY: usize = 4 * 1024 * 1024;
-    if body.len() > MAX_RPC_BODY {
-        return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
-    }
-    if let Some(len) = header_content_length(headers) {
-        if len > MAX_RPC_BODY {
+    let (body, framed_eof) = if is_chunked {
+        (read_chunked_body(stream, leftover, MAX_RPC_BODY).await?, false)
+    } else if let Some(len) = header_content_length(headers) {
+        let mut body = leftover;
+        if body.len() > MAX_RPC_BODY || len > MAX_RPC_BODY {
             return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
         }
         while body.len() < len {
@@ -384,7 +416,12 @@ async fn read_http_json(stream: &mut TcpStream, rpc_addr: &str) -> Result<Value>
             }
         }
         body.truncate(len);
+        (body, false)
     } else {
+        let mut body = leftover;
+        if body.len() > MAX_RPC_BODY {
+            return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
+        }
         loop {
             if body.len() >= MAX_RPC_BODY {
                 return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
@@ -401,8 +438,99 @@ async fn read_http_json(stream: &mut TcpStream, rpc_addr: &str) -> Result<Value>
                 return Err(anyhow!("RPC response is larger than {MAX_RPC_BODY} bytes"));
             }
         }
+        (body, true)
+    };
+    let keep_alive = !server_closes && !framed_eof;
+    match serde_json::from_slice::<Value>(&body) {
+        Ok(v) => Ok((v, keep_alive)),
+        Err(e) => {
+            if status == Some(429) {
+                Err(anyhow!("RPC {rpc_addr} rate limited (HTTP 429)"))
+            } else {
+                Err(e).context("RPC JSON")
+            }
+        }
     }
-    serde_json::from_slice(&body).context("RPC JSON")
+}
+
+async fn read_chunked_body(
+    stream: &mut TcpStream,
+    mut raw: Vec<u8>,
+    max_body: usize,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        // Read chunk-size line ending in \r\n.
+        let line_end = loop {
+            if let Some(rel) = find_crlf(&raw[pos..]) {
+                break pos + rel;
+            }
+            if raw.len().saturating_sub(pos) > 16 * 1024 {
+                return Err(anyhow!("RPC chunk header too large"));
+            }
+            let mut tmp = [0u8; 4096];
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Err(anyhow!("RPC chunked response truncated"));
+            }
+            raw.extend_from_slice(&tmp[..n]);
+        };
+        let line = std::str::from_utf8(&raw[pos..line_end]).context("RPC chunk size")?;
+        let size_hex = line.split(';').next().unwrap_or("").trim();
+        let chunk_len = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| anyhow!("RPC invalid chunk size"))?;
+        pos = line_end + 2;
+
+        if chunk_len == 0 {
+            // Consume optional trailer headers up to the final empty line (\r\n).
+            loop {
+                if raw.get(pos..pos + 2) == Some(b"\r\n") {
+                    break;
+                }
+                if let Some(rel) = find_double_crlf(&raw[pos..]) {
+                    let _ = rel;
+                    break;
+                }
+                if raw.len().saturating_sub(pos) > 16 * 1024 {
+                    return Err(anyhow!("RPC chunk trailers too large"));
+                }
+                let mut tmp = [0u8; 1024];
+                let n = stream.read(&mut tmp).await?;
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&tmp[..n]);
+            }
+            return Ok(out);
+        }
+
+        if out.len().saturating_add(chunk_len) > max_body {
+            return Err(anyhow!("RPC response is larger than {max_body} bytes"));
+        }
+        let need = chunk_len + 2; // payload + trailing \r\n
+        while raw.len().saturating_sub(pos) < need {
+            let mut tmp = [0u8; 8192];
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Err(anyhow!("RPC chunked response truncated"));
+            }
+            raw.extend_from_slice(&tmp[..n]);
+        }
+        out.extend_from_slice(&raw[pos..pos + chunk_len]);
+        if &raw[pos + chunk_len..pos + chunk_len + 2] != b"\r\n" {
+            return Err(anyhow!("RPC chunk missing CRLF terminator"));
+        }
+        pos += need;
+        if pos > 65536 {
+            raw.drain(..pos);
+            pos = 0;
+        }
+    }
+}
+
+fn find_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(2).position(|w| w == b"\r\n")
 }
 
 fn find_double_crlf(buf: &[u8]) -> Option<usize> {
@@ -420,6 +548,41 @@ fn header_content_length(headers: &str) -> Option<usize> {
             .then(|| v.trim().parse().ok())
             .flatten()
     })
+}
+
+fn header_is_chunked(headers: &str) -> bool {
+    headers.lines().any(|line| {
+        let Some((k, v)) = line.split_once(':') else {
+            return false;
+        };
+        k.eq_ignore_ascii_case("transfer-encoding")
+            && v.split(',').any(|t| t.trim().eq_ignore_ascii_case("chunked"))
+    })
+}
+
+fn header_connection_close(headers: &str) -> bool {
+    let mut saw_keep_alive = false;
+    for line in headers.lines().skip(1) {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if k.eq_ignore_ascii_case("connection") {
+            for tok in v.split(',').map(str::trim) {
+                if tok.eq_ignore_ascii_case("close") {
+                    return true;
+                }
+                if tok.eq_ignore_ascii_case("keep-alive") {
+                    saw_keep_alive = true;
+                }
+            }
+        }
+    }
+    let is_http_10 = headers
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .is_some_and(|v| v.eq_ignore_ascii_case("HTTP/1.0"));
+    is_http_10 && !saw_keep_alive
 }
 
 /// TCP accepted but the node did not answer (IBD stuck, lock held, etc.).
@@ -598,5 +761,85 @@ mod tests {
             }
         });
         assert_eq!(probe_login(&silent).await, LoginProbe::Unknown, "a timeout is not a locked node");
+    }
+
+    #[tokio::test]
+    async fn stale_keepalive_reconnects_and_chunked_responses_decode() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // Server 1: closes connection after 1st response without saying Connection: close,
+        // forcing the pooled socket to be stale on the 2nd call.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_bg = Arc::clone(&accepts);
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let n = accepts_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                tokio::spawn(async move {
+                    let mut b = [0u8; 2048];
+                    let _ = s.read(&mut b).await;
+                    let body = format!(r#"{{"jsonrpc":"2.0","id":"blvm-ui","result":{n}}}"#);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    // Close immediately so pooled socket is stale on next call.
+                });
+            }
+        });
+        assert_eq!(call(&addr, "getblockcount").await.unwrap(), json!(1));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(call(&addr, "getblockcount").await.unwrap(), json!(2));
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        drop_pooled(&addr).await;
+
+        // Server 2: responds with Transfer-Encoding: chunked over a keep-alive connection.
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = l2.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = l2.accept().await {
+                for count in [10u64, 11u64] {
+                    let mut b = [0u8; 2048];
+                    let Ok(n) = s.read(&mut b).await else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    let part1 = r#"{"jsonrpc":"2.0","id":"blvm-ui","#;
+                    let part2 = format!(r#""result":{count}}}"#);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{part1}\r\n{:x}\r\n{part2}\r\n0\r\n\r\n",
+                        part1.len(),
+                        part2.len()
+                    );
+                    if s.write_all(resp.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        assert_eq!(call(&addr2, "getblockcount").await.unwrap(), json!(10));
+        assert_eq!(call(&addr2, "getblockcount").await.unwrap(), json!(11));
+        drop_pooled(&addr2).await;
+
+        // Server 3: sends Connection: close -> socket must not be retained in rpc_pool.
+        let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr3 = l3.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = l3.accept().await {
+                let mut b = [0u8; 2048];
+                let _ = s.read(&mut b).await;
+                let body = r#"{"jsonrpc":"2.0","id":"blvm-ui","result":99}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        assert_eq!(call(&addr3, "getblockcount").await.unwrap(), json!(99));
+        assert!(!rpc_pool().lock().await.contains_key(&addr3));
     }
 }

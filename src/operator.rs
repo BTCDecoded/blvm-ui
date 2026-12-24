@@ -46,6 +46,10 @@ fn hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn even_hex(s: &str) -> bool {
+    !s.is_empty() && s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Dedicated login handoff. Never mixed into `/api/status`, `/api/settings`, or diagnostics.
 pub async fn rpc_login_json(state: &Shared) -> (u16, Value) {
     let g = state.read().await;
@@ -121,8 +125,8 @@ pub async fn tx_lookup(state: &Shared, body: &Value) -> (u16, Value) {
 
 pub async fn tx_decode(state: &Shared, body: &Value) -> (u16, Value) {
     let hex = body.get("hex").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return err(400, "hex must be a raw transaction.");
+    if !even_hex(hex) {
+        return err(400, "hex must be an even-length raw transaction.");
     }
     match call_node(state, "decoderawtransaction", json!([hex])).await {
         Ok(result) => (200, json!({ "ok": true, "result": result })),
@@ -150,8 +154,8 @@ pub async fn tx_broadcast(state: &Shared, body: &Value) -> (u16, Value) {
         return err(400, "Broadcast needs confirm: true.");
     }
     let hex = body.get("hex").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return err(400, "hex must be a signed raw transaction.");
+    if !even_hex(hex) {
+        return err(400, "hex must be an even-length signed raw transaction.");
     }
     match call_node(state, "sendrawtransaction", json!([hex])).await {
         Ok(result) => (200, json!({ "ok": true, "txid": result })),
@@ -225,8 +229,8 @@ pub async fn index_history(state: &Shared, body: &Value) -> (u16, Value) {
         return err(409, "The index module is not loaded.");
     }
     let script = if let Some(s) = body.get("script").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
-        if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return err(400, "script must be hex.");
+        if !even_hex(s) {
+            return err(400, "script must be even-length hex.");
         }
         s.to_string()
     } else if let Some(address) = body.get("address").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
@@ -259,5 +263,9 @@ mod tests {
         assert!(confirmed(&json!({"confirm": true})));
         assert!(hex64(&"ab".repeat(32)));
         assert!(!hex64("zz"));
+        assert!(even_hex("01000000"));
+        assert!(!even_hex(""));
+        assert!(!even_hex("abc"));
+        assert!(!even_hex("zzzz"));
     }
 }
