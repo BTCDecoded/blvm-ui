@@ -13,7 +13,9 @@
   let updateMsg = $state("");
   const on = $derived(ui.snap.show_logs === true);
   let fetchedUrl = $state("");
-  const rpcUrl = $derived(fetchedUrl || (ui.snap.rpc_addr ? `http://${ui.snap.rpc_addr}` : ""));
+  const rpcUrl = $derived(
+    fetchedUrl || (ui.snap.rpc_addr && ui.snap.rpc_addr !== "—" ? `http://${ui.snap.rpc_addr}` : ""),
+  );
   let rpcUser = $state("");
   let rpcPass = $state("");
   let rpcCookie = $state("");
@@ -171,7 +173,7 @@
     ></button>
   </div>
   <p class="ui-note opt-help">Shows the node's raw log output. Off by default.</p>
-  {#if err}<p class="ui-note ui-bad">{err}</p>{/if}
+  {#if err}<p class="ui-note ui-bad" role="alert">{err}</p>{/if}
 
   <div class="tools">
     <a class="ui-btn-ghost" href={diagnosticsDownloadUrl()} download="blvm-ui-diagnostics.json">
@@ -208,7 +210,7 @@
     {/if}
   {/if}
   {#if updateMsg}<p class="ui-note text-good">{updateMsg}</p>{/if}
-  {#if relErr}<p class="ui-note ui-bad">{relErr}</p>{/if}
+  {#if relErr}<p class="ui-note ui-bad" role="alert">{relErr}</p>{/if}
 </article>
 
 <style>

@@ -5,8 +5,8 @@
   import { ui } from "./status.svelte";
 
   const running = $derived(ui.snap.managed?.process.state === "running");
-  let dbcache = $state("");
-  let mempool = $state("");
+  let dbcache = $state<string | number | null>("");
+  let mempool = $state<string | number | null>("");
   let rustLog = $state("");
   let savedDbcache = $state("");
   let savedMempool = $state("");
@@ -17,7 +17,9 @@
   let err = $state("");
 
   const dirty = $derived(
-    dbcache.trim() !== savedDbcache || mempool.trim() !== savedMempool || rustLog.trim() !== savedRustLog,
+    String(dbcache ?? "").trim() !== savedDbcache ||
+      String(mempool ?? "").trim() !== savedMempool ||
+      rustLog.trim() !== savedRustLog,
   );
 
   onMount(async () => {
@@ -36,8 +38,8 @@
     }
   });
 
-  function parseMb(raw: string, name: string): number | null {
-    const t = raw.trim();
+  function parseMb(raw: string | number | null, name: string): number | null {
+    const t = String(raw ?? "").trim();
     if (t === "") return null;
     const n = Number(t);
     if (!Number.isInteger(n) || n < 1 || n > 1_048_576) {

@@ -17,30 +17,50 @@
   let blockLoading = $state(false);
   let blockErr = $state("");
   let hashCopied = $state(false);
+  let inspectSeq = 0;
+  let seenInspectorRpc = "";
+
+  $effect(() => {
+    const addr = s.rpc_addr || "";
+    if (!seenInspectorRpc) {
+      seenInspectorRpc = addr;
+      return;
+    }
+    if (addr !== seenInspectorRpc) {
+      seenInspectorRpc = addr;
+      closeInspector();
+    }
+  });
 
   async function inspectHeight(height: number) {
     if (selectedHeight === height && blockInfo && !blockLoading) {
       closeInspector();
       return;
     }
+    const seq = ++inspectSeq;
     selectedHeight = height;
     blockLoading = true;
     blockErr = "";
     hashCopied = false;
     try {
-      blockInfo = await fetchBlock({ height });
+      const info = await fetchBlock({ height });
+      if (seq !== inspectSeq) return;
+      blockInfo = info;
     } catch (e) {
+      if (seq !== inspectSeq) return;
       blockInfo = null;
       blockErr = e instanceof Error ? e.message : `Could not load block ${height}.`;
     } finally {
-      blockLoading = false;
+      if (seq === inspectSeq) blockLoading = false;
     }
   }
 
   function closeInspector() {
+    inspectSeq += 1;
     selectedHeight = null;
     blockInfo = null;
     blockErr = "";
+    blockLoading = false;
   }
 
   async function copyHash(h: string) {
@@ -279,6 +299,12 @@
   const renderSlots = $derived([...departing, ...baseSlots]);
   const isExiting = $derived(departing.length > 0);
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape" && selectedHeight !== null) closeInspector();
+  }}
+/>
 
 <article
   class="blocks-card panel flex min-w-0 flex-col overflow-hidden px-5 py-3.5 sm:px-6"

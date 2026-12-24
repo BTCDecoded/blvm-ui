@@ -20,6 +20,24 @@
   let level = $state<"all" | "error" | "warn" | "info">("all");
   let box: HTMLDivElement | undefined = $state();
   let lastSeq: number | undefined;
+  let inFlight = false;
+  let seenNet = "";
+
+  $effect(() => {
+    const net = s.managed?.network ?? "";
+    if (!seenNet) {
+      seenNet = net;
+      return;
+    }
+    if (net !== seenNet) {
+      seenNet = net;
+      lines = [];
+      lastSeq = undefined;
+      file = "";
+      err = "";
+      void poll();
+    }
+  });
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
@@ -43,11 +61,17 @@
   }
 
   async function poll() {
+    if (inFlight) return;
+    inFlight = true;
     try {
       // The first request asks for the last 500 lines (what was written before the page opened); later ones for
       // everything new since the last line seen.
       const d = await fetchLogs(lastSeq, lastSeq === undefined ? 500 : 1000);
       err = "";
+      if (d.file && file && d.file !== file) {
+        lines = [];
+        lastSeq = undefined;
+      }
       file = d.file || file;
       if (d.lines.length) {
         lastSeq = d.lines[d.lines.length - 1].seq;
@@ -56,6 +80,8 @@
       }
     } catch (e) {
       err = e instanceof Error ? e.message : "Could not read the log.";
+    } finally {
+      inFlight = false;
     }
   }
 
@@ -126,6 +152,7 @@
           {#each ["all", "error", "warn", "info"] as lv}
             <button
               type="button"
+              aria-pressed={level === lv}
               class={level === lv ? "ui-btn text-xs" : "ui-btn-ghost text-xs"}
               onclick={() => (level = lv as "all" | "error" | "warn" | "info")}
             >

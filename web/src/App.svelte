@@ -74,11 +74,14 @@
     }
   }
 
+  let polling = false;
   async function tick() {
+    if (polling) return;
     if (authRequired && !authenticated) {
       settled = true;
       return;
     }
+    polling = true;
     try {
       applySnap(await fetchStatus(AbortSignal.timeout(3000)));
       authenticated = true;
@@ -92,6 +95,7 @@
         ui.hostError = e instanceof ApiError && e.status === 403 ? e.message : "";
       }
     } finally {
+      polling = false;
       settled = true;
     }
   }
@@ -159,9 +163,9 @@
             type="button"
             aria-label={item.label}
             title={item.label}
-            aria-current={ui.page === item.id ? "page" : undefined}
+            aria-current={ui.page === item.id || (item.id === "home" && ui.page === "insights") ? "page" : undefined}
             class="nav-side flex w-full items-center gap-3 rounded-r-lg px-3 py-2.5 text-left text-sm {ui.page ===
-            item.id
+              item.id || (item.id === 'home' && ui.page === 'insights')
               ? 'is-on'
               : 'text-muted hover:text-cream'}"
             onclick={() => setPage(item.id)}

@@ -8,7 +8,7 @@
 
   let p2pListen = $state(true);
   let selfAdvertise = $state(true);
-  let maxPeers = $state("");
+  let maxPeers = $state<string | number | null>("");
   let torProxy = $state("");
   let busy = $state(false);
   let msg = $state("");
@@ -35,7 +35,7 @@
     err = "";
     msg = "";
     try {
-      const trimmedPeers = maxPeers.trim();
+      const trimmedPeers = String(maxPeers ?? "").trim();
       let parsedPeers: number | null = null;
       if (trimmedPeers !== "") {
         const n = Number(trimmedPeers);

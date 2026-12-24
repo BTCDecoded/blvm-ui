@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { loginConsole } from "./api";
   import Icon from "./Icon.svelte";
 
@@ -6,6 +7,11 @@
   let password = $state("");
   let err = $state("");
   let busy = $state(false);
+  let inputEl: HTMLInputElement | undefined = $state();
+
+  onMount(() => {
+    inputEl?.focus();
+  });
 
   async function submit(e: Event) {
     e.preventDefault();
@@ -38,6 +44,7 @@
         id="console-pw"
         type="password"
         class="ui-input"
+        bind:this={inputEl}
         bind:value={password}
         autocomplete="current-password"
         placeholder="Console password"

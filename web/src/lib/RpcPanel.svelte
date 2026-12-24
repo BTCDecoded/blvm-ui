@@ -35,6 +35,18 @@
   let copied = $state(false);
 
   const methodHint = $derived(METHODS.find((m) => m.name === method)?.hint ?? "[]");
+  let lastMethodHint = "[]";
+
+  $effect(() => {
+    const nextHint = methodHint;
+    if (nextHint !== lastMethodHint) {
+      const cur = params.trim();
+      if (cur === "" || cur === lastMethodHint) {
+        params = nextHint;
+      }
+      lastMethodHint = nextHint;
+    }
+  });
 
   async function execute() {
     if (busy || !online) return;

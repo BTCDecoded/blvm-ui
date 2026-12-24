@@ -163,10 +163,35 @@ try {
     }
 
     if (vp.name === "desktop") {
+      errs.length = 0;
+      badRes.length = 0;
       await fetch(`${base}/__mock?scenario=modules&show_logs=1&live=0`);
+
+      await page.goto(`${base}/#insights`, { waitUntil: "networkidle" });
+      const homeCurrent = await page.getAttribute('nav[aria-label="Primary"] button[aria-label="Home"]', "aria-current");
+      if (homeCurrent !== "page") {
+        findings.push({ vp: vp.name, scenario: "interactive", hash: "#insights", errs: [`Expected Home nav active on #insights, got ${homeCurrent}`] });
+      }
+
       await page.goto(`${base}/#rpc`, { waitUntil: "networkidle" });
+      await page.selectOption("#rpc-method", "getblockhash");
+      const rpcParams = await page.inputValue("#rpc-params");
+      if (rpcParams !== "[0]") {
+        findings.push({ vp: vp.name, scenario: "interactive", hash: "#rpc", errs: [`Expected #rpc-params to update to [0], got ${rpcParams}`] });
+      }
+      await page.selectOption("#rpc-method", "getblockchaininfo");
       await page.click('button:has-text("Call")');
       await page.waitForSelector("pre.ui-code-scroll");
+
+      await page.goto(`${base}/#tx`, { waitUntil: "networkidle" });
+      await page.fill("#tx-vout", "2");
+
+      await page.goto(`${base}/#settings/chain`, { waitUntil: "networkidle" });
+      await page.fill("#dbcache", "512");
+      await page.fill("#mempool", "300");
+
+      await page.goto(`${base}/#settings/network`, { waitUntil: "networkidle" });
+      await page.fill("#max-peers", "64");
 
       await page.goto(`${base}/#settings/console`, { waitUntil: "networkidle" });
       await page.click('button:has-text("Reveal wallet RPC login")');
@@ -176,6 +201,10 @@ try {
       await page.click('table button:has-text("Block")');
       await page.waitForSelector("dialog[open]");
       await page.click('dialog[open] button:has-text("Cancel")');
+
+      if (errs.length || badRes.length) {
+        findings.push({ vp: vp.name, scenario: "interactive", hash: "desktop-flows", errs: [...errs], badRes: [...badRes] });
+      }
     }
 
     await ctx.close();
