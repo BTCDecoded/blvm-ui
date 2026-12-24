@@ -212,10 +212,8 @@ pub fn node_config_toml_with_extras(
     extras: &NodeConfigExtras,
 ) -> String {
     if let Some(profile) = extras.profile_document.as_deref() {
-        let mut out = overlay_profile_document(profile, auth, prune_keep_blocks)
+        return overlay_profile_document_with_extras(profile, auth, prune_keep_blocks, extras)
             .unwrap_or_else(|e| format!("# profile document could not be applied: {e}\n"));
-        append_perf_toml(&mut out, extras);
-        return out;
     }
     let mut out = String::from(
         "# Written by Commons Node before every start of the node. Changes here are overwritten.\n\
@@ -379,6 +377,17 @@ pub fn overlay_profile_document(
     auth: Option<&RpcAuth>,
     prune_keep_blocks: Option<u64>,
 ) -> Result<String, String> {
+    overlay_profile_document_with_extras(doc, auth, prune_keep_blocks, &NodeConfigExtras::default())
+}
+
+/// Keep the shipped profile and merge console login, optional pruning, and performance knobs
+/// (`dbcache_mb`, `max_mempool_mb`) into existing `[storage]` / `[mempool]` tables without duplicating them.
+pub fn overlay_profile_document_with_extras(
+    doc: &str,
+    auth: Option<&RpcAuth>,
+    prune_keep_blocks: Option<u64>,
+    extras: &NodeConfigExtras,
+) -> Result<String, String> {
     let mut table: toml::Table = doc
         .parse()
         .map_err(|e| format!("profile document is not TOML: {e}"))?;
@@ -396,24 +405,38 @@ pub fn overlay_profile_document(
         rpc.insert("password".into(), toml::Value::String(auth.pass.clone()));
     }
     table.insert("rpc_auth".into(), toml::Value::Table(rpc));
-    if let Some(n) = prune_keep_blocks {
-        let pruning: toml::Table = pruning_toml(n)
-            .parse()
-            .map_err(|e| format!("pruning block is not TOML: {e}"))?;
+    if prune_keep_blocks.is_some() || extras.dbcache_mb.is_some() {
         let mut storage = table
             .get("storage")
             .and_then(|v| v.as_table())
             .cloned()
             .unwrap_or_default();
-        if let Some(block) = pruning
-            .get("storage")
-            .and_then(|v| v.as_table())
-            .and_then(|s| s.get("pruning"))
-            .cloned()
-        {
-            storage.insert("pruning".into(), block);
+        if let Some(n) = prune_keep_blocks {
+            let pruning: toml::Table = pruning_toml(n)
+                .parse()
+                .map_err(|e| format!("pruning block is not TOML: {e}"))?;
+            if let Some(block) = pruning
+                .get("storage")
+                .and_then(|v| v.as_table())
+                .and_then(|s| s.get("pruning"))
+                .cloned()
+            {
+                storage.insert("pruning".into(), block);
+            }
+        }
+        if let Some(n) = extras.dbcache_mb {
+            storage.insert("dbcache_mb".into(), toml::Value::Integer(n as i64));
         }
         table.insert("storage".into(), toml::Value::Table(storage));
+    }
+    if let Some(n) = extras.max_mempool_mb {
+        let mut mempool = table
+            .get("mempool")
+            .and_then(|v| v.as_table())
+            .cloned()
+            .unwrap_or_default();
+        mempool.insert("max_mempool_mb".into(), toml::Value::Integer(n as i64));
+        table.insert("mempool".into(), toml::Value::Table(mempool));
     }
     if table.get("module_resource_limits").is_none() {
         if let Some(n) = inherited_nproc_limit() {
@@ -502,10 +525,11 @@ pub fn write_node_config_with_extras(
         ));
     }
     let text = if extras.profile_document.is_some() {
-        overlay_profile_document(
+        overlay_profile_document_with_extras(
             extras.profile_document.as_deref().unwrap_or(""),
             auth,
             prune_keep_blocks,
+            extras,
         )
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
     } else {
@@ -3474,9 +3498,11 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
             Some("blvm-stratum-v2")
         );
 
-        let shipped = "profile = \"from-release\"\nlisten = false\ncustom_release_key = 7\n\n[rpc_auth]\nrequired = true\n\n[modules]\nenabled = false\n\n[storage]\nauto_migrate_core = false\n";
+        let shipped = "profile = \"from-release\"\nlisten = false\ncustom_release_key = 7\n\n[rpc_auth]\nrequired = true\n\n[modules]\nenabled = false\n\n[storage]\nauto_migrate_core = false\n\n[mempool]\nmax_size = 5000\n";
         let extras = NodeConfigExtras {
             profile_document: Some(shipped.into()),
+            dbcache_mb: Some(1024),
+            max_mempool_mb: Some(256),
             ..NodeConfigExtras::default()
         };
         let t = parse(&node_config_toml_with_extras(Some(&login()), Some(288), &extras));
@@ -3486,8 +3512,11 @@ while kill -0 $PPID 2>/dev/null; do sleep 0.1; done
         assert_eq!(t["modules"]["enabled"].as_bool(), Some(false));
         assert_eq!(t["rpc_auth"]["username"].as_str(), Some("commons"));
         assert_eq!(t["storage"]["auto_migrate_core"].as_bool(), Some(false));
+        assert_eq!(t["storage"]["dbcache_mb"].as_integer(), Some(1024));
         assert_eq!(t["storage"]["pruning"]["keep_blocks"].as_integer(), Some(288));
         assert_eq!(t["storage"]["pruning"]["mode"].as_str(), Some("normal"));
+        assert_eq!(t["mempool"]["max_size"].as_integer(), Some(5000));
+        assert_eq!(t["mempool"]["max_mempool_mb"].as_integer(), Some(256));
         assert!(profile_listen_loopback(shipped));
         assert!(profile_forbids_proxy(shipped));
         assert!(!profile_rpc_loopback(shipped), "this fixture has no rpc_addr");

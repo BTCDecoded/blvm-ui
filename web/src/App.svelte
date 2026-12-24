@@ -157,6 +157,9 @@
         {#each side as item}
           <button
             type="button"
+            aria-label={item.label}
+            title={item.label}
+            aria-current={ui.page === item.id ? "page" : undefined}
             class="nav-side flex w-full items-center gap-3 rounded-r-lg px-3 py-2.5 text-left text-sm {ui.page ===
             item.id
               ? 'is-on'

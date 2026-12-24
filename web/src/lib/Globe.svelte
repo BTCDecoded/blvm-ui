@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import * as THREE from "three";
+  import type * as THREE_NS from "three";
+
+  let THREE: typeof THREE_NS;
 
   const MIN_PEERS = 30;
   const MAX_PEERS = 45;
@@ -60,6 +62,8 @@
     };
 
     async function start() {
+      THREE = await import("three");
+      if (!running || !el) return;
       const land = await loadLand();
       if (!running || !el) return;
 
@@ -122,7 +126,7 @@
       const POOL_R = 1.03;
       // Real peers: yellow (outbound) or purple (inbound) from IP geolocation; this node is green.
       // Each has a larger invisible sphere so it is easy to hover.
-      type Real = { peer: GlobePeer; group: THREE.Group; core: THREE.MeshBasicMaterial; halo: THREE.MeshBasicMaterial; hit: THREE.Mesh };
+      type Real = { peer: GlobePeer; group: THREE_NS.Group; core: THREE_NS.MeshBasicMaterial; halo: THREE_NS.MeshBasicMaterial; hit: THREE_NS.Mesh };
       const REAL_R = 1.035;
       // Core matches the fake peers (0.015); the soft halo is what makes real peers stand out.
       const realGeo = new THREE.SphereGeometry(0.015, 12, 12);
@@ -135,7 +139,7 @@
       const ray = new THREE.Raycaster();
       const ndc = new THREE.Vector2();
 
-      function latLonToVec(lat: number, lon: number, r: number): THREE.Vector3 {
+      function latLonToVec(lat: number, lon: number, r: number): THREE_NS.Vector3 {
         // Same mapping as landPoints(): v = colatitude, u = longitude from -180.
         const theta = ((90 - lat) / 180) * Math.PI;
         const phi = ((lon + 180) / 360) * 2 * Math.PI;
@@ -209,13 +213,13 @@
         document.removeEventListener("pointerleave", onLeave);
       });
 
-      function screenOf(obj: THREE.Object3D): { x: number; y: number } {
+      function screenOf(obj: THREE_NS.Object3D): { x: number; y: number } {
         const rect = renderer.domElement.getBoundingClientRect();
         const v = new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld).project(camera);
         return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((1 - v.y) / 2) * rect.height };
       }
 
-      function facesCamera(obj: THREE.Object3D): boolean {
+      function facesCamera(obj: THREE_NS.Object3D): boolean {
         tmp.setFromMatrixPosition(obj.matrixWorld);
         return tmp.z > 0.12;
       }
@@ -264,8 +268,8 @@
 
       type Peer = {
         idx: number;
-        mesh: THREE.Mesh;
-        mat: THREE.MeshBasicMaterial;
+        mesh: THREE_NS.Mesh;
+        mat: THREE_NS.MeshBasicMaterial;
         born: number;
         dieAt: number;
         retiring: boolean;
@@ -273,10 +277,10 @@
       };
       type Flight = {
         to: Peer;
-        curve: THREE.QuadraticBezierCurve3;
-        line: THREE.Line;
-        pos: THREE.BufferAttribute;
-        col: THREE.BufferAttribute;
+        curve: THREE_NS.QuadraticBezierCurve3;
+        line: THREE_NS.Line;
+        pos: THREE_NS.BufferAttribute;
+        col: THREE_NS.BufferAttribute;
         t: number;
         speed: number;
       };
@@ -413,7 +417,7 @@
       function dropFlight(f: Flight) {
         spin.remove(f.line);
         f.line.geometry.dispose();
-        (f.line.material as THREE.Material).dispose();
+        (f.line.material as THREE_NS.Material).dispose();
       }
 
       function fit() {
@@ -551,9 +555,9 @@
         land.texture.dispose();
         renderer.dispose();
         scene.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
+          const mesh = obj as THREE_NS.Mesh;
           mesh.geometry?.dispose?.();
-          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          const mat = mesh.material as THREE_NS.Material | THREE_NS.Material[] | undefined;
           if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
           else mat?.dispose?.();
         });
@@ -563,7 +567,7 @@
   });
 
   type Land = {
-    texture: THREE.CanvasTexture;
+    texture: THREE_NS.CanvasTexture;
     mask: Uint8Array;
     w: number;
     h: number;
@@ -576,8 +580,8 @@
     return true;
   }
 
-  function landPoints(n: number, r: number, land: Land): THREE.Vector3[] {
-    const out: THREE.Vector3[] = [];
+  function landPoints(n: number, r: number, land: Land): THREE_NS.Vector3[] {
+    const out: THREE_NS.Vector3[] = [];
     const step = Math.max(1, Math.floor(Math.sqrt((land.w * land.h) / (n * 6))));
     for (let y = 0; y < land.h; y += step) {
       for (let x = 0; x < land.w; x += step) {

@@ -161,7 +161,94 @@ test("real host E2E: auth, modules, privacy settings, diagnostics, mining, and b
     const badBlock = await fetch(`${baseUrl}/api/block?hash=invalid`, { headers: authHeaders });
     assert.equal(badBlock.status, 400);
 
-    // 8. Sign out clears cookie.
+    // 8. Operator endpoints: RPC login isolation, read allowlist, confirmation gates, and advanced knobs.
+    const rpcLoginRes = await fetch(`${baseUrl}/api/rpc/login`, { headers: authHeaders });
+    assert.equal(rpcLoginRes.status, 200);
+    const rpcLogin = await rpcLoginRes.json();
+    assert.equal(rpcLogin.ok, true);
+    assert.equal(diag.rpc_pass, undefined);
+
+    for (const blockedMethod of ["stop", "sendrawtransaction", "invalidateblock", "reconsiderblock", "addnode"]) {
+      const r = await fetch(`${baseUrl}/api/rpc/read`, {
+        method: "POST",
+        headers: postHeaders,
+        body: JSON.stringify({ method: blockedMethod, params: [] }),
+      });
+      assert.equal(r.status, 400, `read console must refuse ${blockedMethod}`);
+    }
+
+    const badTxid = await fetch(`${baseUrl}/api/tx`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ txid: "z".repeat(64) }),
+    });
+    assert.equal(badTxid.status, 400);
+
+    const badTxOut = await fetch(`${baseUrl}/api/tx/out`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ txid: "a".repeat(64), n: -1 }),
+    });
+    assert.equal(badTxOut.status, 400);
+
+    const unconfirmedBroadcast = await fetch(`${baseUrl}/api/tx/broadcast`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ hex: "01000000" }),
+    });
+    assert.equal(unconfirmedBroadcast.status, 400);
+
+    const unconfirmedInv = await fetch(`${baseUrl}/api/chain/invalidate`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ hash: "a".repeat(64) }),
+    });
+    assert.equal(unconfirmedInv.status, 400);
+
+    const badReconsiderHash = await fetch(`${baseUrl}/api/chain/reconsider`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ hash: "not-hex", confirm: true }),
+    });
+    assert.equal(badReconsiderHash.status, 400);
+
+    const emptyAddr = await fetch(`${baseUrl}/api/address`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ address: "   " }),
+    });
+    assert.equal(emptyAddr.status, 400);
+
+    const unloadedIdx = await fetch(`${baseUrl}/api/modules/blvm-index/history`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ script: "51" }),
+    });
+    assert.equal(unloadedIdx.status, 409);
+
+    const advSave = await fetch(`${baseUrl}/api/settings`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({
+        dbcache_mb: 1024,
+        max_mempool_mb: 256,
+        added_nodes: ["127.0.0.1:8333"],
+      }),
+    });
+    assert.equal(advSave.status, 200);
+    const advSaved = await advSave.json();
+    assert.equal(advSaved.dbcache_mb, 1024);
+    assert.equal(advSaved.max_mempool_mb, 256);
+    assert.deepEqual(advSaved.added_nodes, ["127.0.0.1:8333"]);
+
+    const badAdv = await fetch(`${baseUrl}/api/settings`, {
+      method: "POST",
+      headers: postHeaders,
+      body: JSON.stringify({ dbcache_mb: 0 }),
+    });
+    assert.equal(badAdv.status, 400);
+
+    // 9. Sign out clears cookie.
     const outRes = await fetch(`${baseUrl}/api/auth/logout`, {
       method: "POST",
       headers: postHeaders,

@@ -62,6 +62,10 @@ pub struct Desired {
     pub modules_disabled: Vec<String>,
     /// `"blvm"` or `"blvm-minimal"`. The agent writes the matching `blvm.toml`.
     pub node_variant: Option<String>,
+    /// Database cache in MiB (`[storage] dbcache_mb`).
+    pub dbcache_mb: Option<u64>,
+    /// Mempool size in MiB (`[mempool] max_mempool_mb`).
+    pub max_mempool_mb: Option<u64>,
 }
 
 impl Default for Desired {
@@ -85,6 +89,8 @@ impl Default for Desired {
             self_advertise: None,
             modules_disabled: Vec::new(),
             node_variant: None,
+            dbcache_mb: None,
+            max_mempool_mb: None,
         }
     }
 }
@@ -221,6 +227,8 @@ mod tests {
             binary: "bin/blvm".into(),
             assume_valid: Some("off".into()),
             prune_keep_blocks: Some(5000),
+            dbcache_mb: Some(1024),
+            max_mempool_mb: Some(256),
             ..Default::default()
         };
         write_desired(&root, &d).unwrap();

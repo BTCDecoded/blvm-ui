@@ -249,6 +249,8 @@ impl Ext {
             } else {
                 crate::releases::VARIANT_STANDARD.into()
             }),
+            dbcache_mb: cfg.extras.dbcache_mb,
+            max_mempool_mb: cfg.extras.max_mempool_mb,
         };
         control::write_desired(&cfg.root, &d).map_err(|e| {
             format!("Cannot write {}: {e}", control::dir(&cfg.root).join(control::DESIRED_FILE).display())

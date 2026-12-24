@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { callSetting, getSettings, patchSettings } from "./api";
+  import Confirm from "./Confirm.svelte";
   import Icon from "./Icon.svelte";
   import Light from "./Light.svelte";
   import { chainLabel, examplePeerAddr } from "./networks";
@@ -9,9 +11,17 @@
   const s = $derived(ui.snap);
   const online = $derived(s.connected && !s.frozen);
 
+  const BAN_LABELS: Record<string, string> = {
+    "3600": "1 hour",
+    "86400": "24 hours",
+    "604800": "7 days",
+    "0": "permanently",
+  };
+
   let addPeer = $state("");
   let addMode = $state<"onetry" | "add">("onetry");
   let removePeer = $state("");
+  let savedPeers = $state<string[]>([]);
   let banAddr = $state("");
   let banSecs = $state("86400");
   let addMsg = $state("");
@@ -19,6 +29,17 @@
   let tableMsg = $state("");
   let netMsg = $state("");
   let netBusy = $state(false);
+  let pendingBlock = $state<string | null>(null);
+  let blockConfirmOpen = $state(false);
+
+  onMount(async () => {
+    try {
+      const sset = await getSettings();
+      savedPeers = sset.added_nodes ?? [];
+    } catch {
+      // Older or standalone host without /api/settings.
+    }
+  });
 
   const listenText = $derived(
     s.frozen
@@ -44,13 +65,40 @@
     if (!addr) return;
     try {
       await callSetting("addnode", [addr, addMode]);
-      if (addMode === "add") {
-        const sset = await getSettings();
-        const next = Array.from(new Set([...(sset.added_nodes ?? []), addr]));
-        await patchSettings({ added_nodes: next });
-      }
       addPeer = "";
-      addMsg = addMode === "add" ? `Added ${addr}.` : `Trying ${addr}.`;
+      if (addMode === "add") {
+        try {
+          const sset = await getSettings();
+          const next = Array.from(new Set([...(sset.added_nodes ?? []), addr]));
+          await patchSettings({ added_nodes: next });
+          savedPeers = next;
+          addMsg = `Added ${addr} (saved for restarts).`;
+        } catch {
+          addMsg = `Added ${addr} to the running node (persistence unavailable on this host).`;
+        }
+      } else {
+        addMsg = `Trying ${addr}.`;
+      }
+    } catch (err) {
+      addMsg = errText(err);
+    }
+  }
+
+  async function onRemovePeer(addr: string) {
+    const gone = addr.trim();
+    if (!gone) return;
+    try {
+      await callSetting("addnode", [gone, "remove"]);
+      try {
+        const sset = await getSettings();
+        const next = (sset.added_nodes ?? []).filter((a) => a !== gone);
+        await patchSettings({ added_nodes: next });
+        savedPeers = next;
+      } catch {
+        savedPeers = savedPeers.filter((a) => a !== gone);
+      }
+      addMsg = `Removed ${gone}.`;
+      if (removePeer.trim() === gone) removePeer = "";
     } catch (err) {
       addMsg = errText(err);
     }
@@ -79,7 +127,20 @@
     }
   }
 
+  function askBlockPeer(addr: string) {
+    pendingBlock = addr;
+    blockConfirmOpen = true;
+  }
+
+  async function confirmBlockPeer() {
+    const addr = pendingBlock;
+    blockConfirmOpen = false;
+    pendingBlock = null;
+    if (addr) await peerAct("block", addr);
+  }
+
   async function peerAct(act: "disconnect" | "block" | "unban", addr: string) {
+    if (!online) return;
     try {
       if (act === "disconnect") {
         await callSetting("disconnectnode", [addr]);
@@ -183,25 +244,32 @@
           <label class="ui-note"><input type="radio" bind:group={addMode} value="add" /> Persistent</label>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
-          <input class="ui-input" bind:value={removePeer} placeholder="Remove persistent peer" spellcheck="false" />
+          <input
+            class="ui-input"
+            bind:value={removePeer}
+            placeholder="Remove persistent peer"
+            aria-label="Remove persistent peer"
+            spellcheck="false"
+          />
           <button
             type="button"
             class="ui-btn-ghost"
             disabled={!online || !removePeer.trim()}
-            onclick={async () => {
-              try {
-                const gone = removePeer.trim();
-                await callSetting("addnode", [gone, "remove"]);
-                const sset = await getSettings();
-                await patchSettings({ added_nodes: (sset.added_nodes ?? []).filter((a) => a !== gone) });
-                addMsg = `Removed ${gone}.`;
-                removePeer = "";
-              } catch (err) {
-                addMsg = errText(err);
-              }
-            }}>Remove</button
+            onclick={() => onRemovePeer(removePeer)}>Remove</button
           >
         </div>
+        {#if savedPeers.length > 0}
+          <ul class="saved-peers mt-3" aria-label="Saved persistent peers">
+            {#each savedPeers as addr (addr)}
+              <li>
+                <span class="font-mono text-[0.82rem]">{addr}</span>
+                <button type="button" class="ui-btn-ghost text-xs" disabled={!online} onclick={() => onRemovePeer(addr)}>
+                  Remove
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
         <p class="ui-note mt-3 min-h-[1.35rem]">{addMsg || (online ? "" : "Node must be online to add peers.")}</p>
       </form>
     </article>
@@ -270,8 +338,8 @@
                   <td class="col-agent max-w-[14rem] truncate text-muted" title={`${p.subver || ""} ${p.bytes_sent ?? ""}/${p.bytes_recv ?? ""} ${p.services || ""}`}>{p.subver || "—"}</td>
                   <td>
                     <div class="row-actions">
-                      <button type="button" class="ui-btn-ghost" onclick={() => peerAct("disconnect", p.addr)}>Disconnect</button>
-                      <button type="button" class="ui-btn-ghost is-danger" onclick={() => peerAct("block", p.addr)}>Block</button>
+                      <button type="button" class="ui-btn-ghost" disabled={!online} onclick={() => peerAct("disconnect", p.addr)}>Disconnect</button>
+                      <button type="button" class="ui-btn-ghost is-danger" disabled={!online} onclick={() => askBlockPeer(p.addr)}>Block</button>
                     </div>
                   </td>
                 </tr>
@@ -303,7 +371,7 @@
                   <td class="text-muted">{fmtBanUntil(b.banned_until)}</td>
                   <td>
                     <div class="row-actions">
-                      <button type="button" class="ui-btn-ghost" onclick={() => peerAct("unban", b.address)}>Unban</button>
+                      <button type="button" class="ui-btn-ghost" disabled={!online} onclick={() => peerAct("unban", b.address)}>Unban</button>
                     </div>
                   </td>
                 </tr>
@@ -315,6 +383,21 @@
     </article>
   </div>
 </section>
+
+<Confirm
+  bind:open={blockConfirmOpen}
+  title={`Block ${pendingBlock ?? "peer"}?`}
+  confirmLabel="Block peer"
+  onconfirm={confirmBlockPeer}
+  oncancel={() => (pendingBlock = null)}
+>
+  <p>
+    {banSecs === "0"
+      ? `Block ${pendingBlock ?? "this peer"} permanently?`
+      : `Block ${pendingBlock ?? "this peer"} for ${BAN_LABELS[banSecs] ?? `${banSecs} seconds`}?`}
+    You can unban it later from Blocked Peers.
+  </p>
+</Confirm>
 
 <style>
   /* Fill the window; the peer tables scroll inside their cards. */
@@ -446,5 +529,19 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.88em;
     color: var(--color-cream);
+  }
+  .saved-peers {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--color-line);
+  }
+  .saved-peers li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    color: var(--color-muted);
   }
 </style>

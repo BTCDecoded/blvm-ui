@@ -100,7 +100,7 @@
           <Icon name="insights" class="h-5 w-5 text-muted" />
           Network Sync
         </div>
-        <div class="sync-readout" class:is-stale={s.frozen}>
+        <div class="sync-readout {s.frozen ? 'is-stale' : ''}">
           <p class="flex items-end gap-1 leading-none">
             <span class="text-[5.2rem] font-medium tracking-tight sm:text-[6.175rem]">{num}</span>
             <small class="mb-2 text-[1.95rem] text-muted">%</small>
@@ -120,7 +120,7 @@
           </div>
         </div>
 
-        <div class="heights-strip" class:is-stale={s.frozen}>
+        <div class="heights-strip {s.frozen ? 'is-stale' : ''}">
           <div class="min-w-0" title="Blocks the node has fully validated and connected (its blocks count)">
             <span class="flex items-center gap-1.5 text-[0.845rem] font-medium tracking-wide text-muted uppercase">
               <Icon name="pin" class="h-[0.975rem] w-[0.975rem]" />
@@ -153,7 +153,7 @@
           </div>
         </div>
         {#if showStored}
-          <div class="stored-line" class:is-stale={s.frozen} aria-label="Blocks stored">
+          <div class="stored-line {s.frozen ? 'is-stale' : ''}" aria-label="Blocks stored">
             <span class="flex items-center gap-1.5 text-[0.845rem] font-medium tracking-wide text-muted uppercase">
               <Icon name="cube" class="h-[0.975rem] w-[0.975rem]" />
               Blocks stored

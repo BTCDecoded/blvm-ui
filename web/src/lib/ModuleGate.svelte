@@ -18,7 +18,7 @@
       module for it is installed and on.
     </p>
     <div class="pt-5">
-      <button type="button" class="ui-btn" onclick={() => setPage("settings")}>Open Settings</button>
+      <button type="button" class="ui-btn" onclick={() => setPage("settings", "modules")}>Open Settings → Modules</button>
     </div>
   </article>
 </section>

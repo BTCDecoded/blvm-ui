@@ -77,23 +77,21 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="stage" role="region" aria-label="Networks, use left and right arrow keys" tabindex="0" onkeydown={onKey}>
     {#each nets as n, i (n.rpc)}
-      {@const front = i === idx}
-      {@const live = current === n.rpc}
       <button
         type="button"
-        class="net {front ? 'is-front' : ''} {live ? 'is-live' : ''}"
+        class="net {i === idx ? 'is-front' : ''} {current === n.rpc ? 'is-live' : ''}"
         style={place(i)}
-        tabindex={front ? 0 : -1}
+        tabindex={i === idx ? 0 : -1}
         aria-hidden={Math.abs(i - idx) > 2}
-        aria-current={front ? "true" : undefined}
+        aria-current={i === idx ? "true" : undefined}
         onclick={() => go(i)}
       >
         <span class="name">{n.label}</span>
         <span class="port">127.0.0.1:{n.rpc.split(":")[1]}</span>
         <span class="state">
-          {#if live}
+          {#if current === n.rpc}
             <Light health="good" class="!h-[0.5rem] !w-[0.5rem]" /> Active
-          {:else if front && busy}
+          {:else if i === idx && busy}
             Switching…
           {:else if n.detail}
             {n.detail}
