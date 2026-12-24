@@ -40,6 +40,8 @@ pub const REQUIRE_UI_HEADER_ON_LEGACY_ROUTES: bool = true;
 
 const LEGACY_MUTATING: [&str; 3] = ["/api/node", "/api/connect", "/api/rpc"];
 const MAX_BODY: usize = 64 * 1024;
+/// Raw transaction hex for decode/broadcast can reach ~800 KiB for a standard 400 kWU SegWit tx.
+const MAX_TX_BODY: usize = 1024 * 1024;
 
 /// Host names (no port) that may address the console besides loopback: `BLVM_UI_ALLOWED_HOSTS`,
 /// comma separated. Umbrel sets its app host here.
@@ -182,17 +184,27 @@ fn json_status(code: u16, v: &serde_json::Value) -> Response<Full<Bytes>> {
     r
 }
 
-/// Body bytes, at most 64 KiB (413 beyond that, or when the body cannot be read).
-async fn read_body(req: Request<Incoming>) -> Result<Bytes, Response<Full<Bytes>>> {
-    Ok(Limited::new(req.into_body(), MAX_BODY)
+/// Body bytes, at most `limit` bytes (413 beyond that, or when the body cannot be read).
+async fn read_body_limit(req: Request<Incoming>, limit: usize) -> Result<Bytes, Response<Full<Bytes>>> {
+    Ok(Limited::new(req.into_body(), limit)
         .collect()
         .await
         .map_err(|_| error_json(StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large."))?
         .to_bytes())
 }
 
+/// Body bytes, at most 64 KiB (413 beyond that, or when the body cannot be read).
+async fn read_body(req: Request<Incoming>) -> Result<Bytes, Response<Full<Bytes>>> {
+    read_body_limit(req, MAX_BODY).await
+}
+
 fn parse_json(bytes: &[u8]) -> Result<serde_json::Value, Response<Full<Bytes>>> {
     serde_json::from_slice(bytes).map_err(|_| error_json(StatusCode::BAD_REQUEST, "The body is not valid JSON."))
+}
+
+/// Body as JSON, at most `limit` bytes.
+async fn read_json_limit(req: Request<Incoming>, limit: usize) -> Result<serde_json::Value, Response<Full<Bytes>>> {
+    parse_json(&read_body_limit(req, limit).await?)
 }
 
 /// Body as JSON, at most 64 KiB.
@@ -414,18 +426,22 @@ async fn handle(
                     r
                 } else {
                     let rpc_addr = { state.read().await.rpc_addr.clone() };
-                    match crate::rpc::call_params(&rpc_addr, &method_name, params).await {
-                        Ok(result) => {
-                            let state_bg = Arc::clone(&state);
-                            tokio::spawn(async move {
-                                poll_once(&state_bg).await;
-                            });
-                            json_ok(&serde_json::json!({ "ok": true, "result": result }))
+                    if rpc_addr.is_empty() || rpc_addr == "—" {
+                        error_json(StatusCode::CONFLICT, "No node RPC address is set.")
+                    } else {
+                        match crate::rpc::call_params(&rpc_addr, &method_name, params).await {
+                            Ok(result) => {
+                                let state_bg = Arc::clone(&state);
+                                tokio::spawn(async move {
+                                    poll_once(&state_bg).await;
+                                });
+                                json_ok(&serde_json::json!({ "ok": true, "result": result }))
+                            }
+                            Err(e) => json_ok(&serde_json::json!({
+                                "ok": false,
+                                "error": e.to_string()
+                            })),
                         }
-                        Err(e) => json_ok(&serde_json::json!({
-                            "ok": false,
-                            "error": e.to_string()
-                        })),
                     }
                 }
             }
@@ -468,7 +484,7 @@ async fn handle(
                 json_status(code, &v)
             }
         },
-        (Method::POST, "/api/tx/decode") => match read_json(req).await {
+        (Method::POST, "/api/tx/decode") => match read_json_limit(req, MAX_TX_BODY).await {
             Err(r) => r,
             Ok(body) => {
                 let (code, v) = operator::tx_decode(&state, &body).await;
@@ -482,7 +498,7 @@ async fn handle(
                 json_status(code, &v)
             }
         },
-        (Method::POST, "/api/tx/broadcast") => match read_json(req).await {
+        (Method::POST, "/api/tx/broadcast") => match read_json_limit(req, MAX_TX_BODY).await {
             Err(r) => r,
             Ok(body) => {
                 let (code, v) = operator::tx_broadcast(&state, &body).await;
@@ -1490,4 +1506,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 
+    #[tokio::test]
+    async fn tx_decode_accepts_body_over_64kib_and_odd_hex_is_rejected() {
+        let s = server("txbig", true).await;
+        // > 64 KiB valid-shape hex must pass the HTTP body limit (1 MiB) and reach the handler
+        // (here returning 409 because no network/RPC is running, not 413 Payload Too Large).
+        let big_hex = "00".repeat(40_000); // 80_000 hex chars (~80 KiB)
+        let body = format!(r#"{{"hex":"{big_hex}"}}"#);
+        let (c, _) = call(s.addr, "POST", "/api/tx/decode", &[JSON, UI], Some(&body)).await;
+        assert_ne!(c, 413, "tx decode should accept payloads above 64 KiB");
+
+        // Odd-length hex is rejected with 400.
+        let (c, v) = call(s.addr, "POST", "/api/tx/decode", &[JSON, UI], Some(r#"{"hex":"abc"}"#)).await;
+        assert_eq!(c, 400, "{v}");
+
+        // /api/rpc without a configured target returns 409 instead of dialing "—".
+        let (c, v) = call(s.addr, "POST", "/api/rpc", &[JSON, UI], Some(r#"{"method":"listbanned"}"#)).await;
+        assert_eq!(c, 409, "{v}");
+
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
 }
