@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "blvm-ui-next"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "bytes",
